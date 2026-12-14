@@ -79,6 +79,31 @@ impl Pricing {
             self.table.currency
         )
     }
+
+    /// Units for one crawl page fetched and returned to the caller.
+    ///
+    /// A crawl page is charged by the same per-page rule as a scrape: the
+    /// base charge, the renderer, and the bytes handed back. No new table is
+    /// introduced; the crawl reuses the operator's published per-page rate.
+    pub fn crawl_page_units(&self, render: RenderMode, body_bytes: u64) -> u32 {
+        let t = &self.table;
+        let mut units = t.base_units;
+        if render == RenderMode::Browser {
+            units = units.saturating_add(t.render_units);
+        }
+        units = units.saturating_add(bytes_units(body_bytes, t.per_1k_bytes));
+        units
+    }
+
+    /// Units for one synchronous map discovery fetch.
+    ///
+    /// A map discovers URLs without returning page bodies, so each page it
+    /// fetches (the start URL, sitemap documents, robots.txt) is charged a
+    /// single base unit — the same `base_units` every request pays, with no
+    /// byte or render surcharge because no body is returned to the caller.
+    pub fn map_units(&self) -> u32 {
+        self.table.base_units
+    }
 }
 
 /// Units for `bytes / 1024` whole kibibytes, saturated.

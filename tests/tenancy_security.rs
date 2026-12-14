@@ -257,6 +257,14 @@ fn scrape_body(origin: &str) -> String {
     json!({ "url": format!("http://{origin}/"), "format": "text" }).to_string()
 }
 
+fn crawl_body(origin: &str) -> String {
+    json!({ "url": format!("http://{origin}/"), "max_pages": 2 }).to_string()
+}
+
+fn map_body(origin: &str) -> String {
+    json!({ "url": format!("http://{origin}/"), "max_urls": 5 }).to_string()
+}
+
 // ---------------------------------------------------------------- refusals
 
 #[test]
@@ -393,6 +401,82 @@ fn a_key_without_the_scope_is_refused() {
 }
 
 #[test]
+fn a_key_without_scrape_scope_is_refused_on_crawl_and_map() {
+    // Crawl and map submit with the existing `scrape` scope, exactly like a
+    // single scrape. A key that can authenticate but has no `scrape` scope
+    // must be refused on both routes with the same 403 the scrape path gives.
+    let w = build_world();
+    let origin = start_origin();
+    let bare = w
+        .store
+        .create_key(
+            &w.store.list_keys(None)[0].tenant_id,
+            ScopeSet::parse_list(&[]).unwrap(),
+            key_limits(&origin, ScopeSet::parse_list(&[]).unwrap()),
+            None,
+        )
+        .expect("scopeless key");
+
+    let crawl = http(
+        &w.server.addr,
+        "POST",
+        "/v1/crawl",
+        &json_bearer(&bare.plaintext),
+        &crawl_body(&origin),
+    );
+    assert_eq!(status_of(&crawl), 403, "body: {}", body_of(&crawl));
+    assert!(
+        body_of(&crawl).contains("scope"),
+        "body: {}",
+        body_of(&crawl)
+    );
+
+    let map = http(
+        &w.server.addr,
+        "POST",
+        "/v1/map",
+        &json_bearer(&bare.plaintext),
+        &map_body(&origin),
+    );
+    assert_eq!(status_of(&map), 403, "body: {}", body_of(&map));
+    assert!(body_of(&map).contains("scope"), "body: {}", body_of(&map));
+}
+
+#[test]
+fn a_revoked_key_is_refused_on_crawl_and_map() {
+    // A revoked key is a state, not a secret: both routes must refuse it with
+    // the same 403 a scrape gives, and name the state.
+    let w = build_world();
+    let id = w.store.list_keys(Some(&w.tenant_a))[0].id.clone();
+    w.store.revoke_key(id.as_str()).expect("revoke");
+    let origin = start_origin();
+
+    let crawl = http(
+        &w.server.addr,
+        "POST",
+        "/v1/crawl",
+        &json_bearer(&w.key),
+        &crawl_body(&origin),
+    );
+    assert_eq!(status_of(&crawl), 403, "body: {}", body_of(&crawl));
+    assert!(
+        body_of(&crawl).contains("revoked"),
+        "body: {}",
+        body_of(&crawl)
+    );
+
+    let map = http(
+        &w.server.addr,
+        "POST",
+        "/v1/map",
+        &json_bearer(&w.key),
+        &map_body(&origin),
+    );
+    assert_eq!(status_of(&map), 403, "body: {}", body_of(&map));
+    assert!(body_of(&map).contains("revoked"), "body: {}", body_of(&map));
+}
+
+#[test]
 fn cross_tenant_job_access_is_a_404_not_a_403() {
     let w = build_world();
     let origin = start_origin();
@@ -451,6 +535,22 @@ fn no_response_ever_contains_a_secret() {
         &scrape_body(&origin),
     );
     seen.push_str(&scrape);
+    seen.push('\n');
+    seen.push_str(&http(
+        &w.server.addr,
+        "POST",
+        "/v1/crawl",
+        &json_bearer(&w.key),
+        &crawl_body(&origin),
+    ));
+    seen.push('\n');
+    seen.push_str(&http(
+        &w.server.addr,
+        "POST",
+        "/v1/map",
+        &json_bearer(&w.key),
+        &map_body(&origin),
+    ));
     seen.push('\n');
     seen.push_str(&http(
         &w.server.addr,

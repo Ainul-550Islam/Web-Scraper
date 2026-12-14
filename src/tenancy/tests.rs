@@ -295,3 +295,38 @@ fn keys_are_isolated_between_tenants() {
     assert_ne!(p_a.key_id(), p_b.key_id());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn new_tenant_is_idempotent_by_name() {
+    let (dir, store) = store("new-tenant-idempotent");
+
+    // The documented contract (CLI help + admin API): repeated provisioning
+    // for the same name returns the existing record, never a duplicate.
+    let first = store.new_tenant("Acme").unwrap();
+    let second = store.new_tenant("Acme").unwrap();
+    assert_eq!(first.id, second.id, "same name must resolve to one tenant");
+    assert_eq!(first.name, second.name);
+
+    // And the store really holds exactly one record for that name.
+    let tenants = store.list_tenants();
+    assert_eq!(tenants.len(), 1);
+    assert_eq!(tenants[0].id, first.id);
+
+    // A different name still provisions a fresh tenant, and name lookup is
+    // trimmed so whitespace-padded calls resolve to the same record.
+    let other = store.new_tenant("Globex").unwrap();
+    assert_ne!(other.id, first.id);
+    assert!(store.get_tenant_by_name("Globex ").is_some());
+    assert!(
+        store.get_tenant_by_name("acme").is_none(),
+        "names match exactly"
+    );
+
+    // The duplicate-id guard still refuses an explicit id collision.
+    assert!(matches!(
+        store.create_tenant(first.id.clone(), "Acme-clone"),
+        Err(StoreError::Conflict(_))
+    ));
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}

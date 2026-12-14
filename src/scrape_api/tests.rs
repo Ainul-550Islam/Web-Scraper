@@ -134,7 +134,7 @@ fn the_summary_reports_the_bounds_in_force() {
         summary["request_bytes"].as_u64(),
         Some(cfg.max_request_bytes)
     );
-    assert_eq!(summary["paths"].as_array().unwrap().len(), 6);
+    assert_eq!(summary["paths"].as_array().unwrap().len(), 8);
 }
 
 // ---------------------------------------------------------------- validation
@@ -340,6 +340,11 @@ fn job(id: &str, repeat: u32) -> jobs::JobRecord {
         runs_completed: 0,
         cancelled: false,
         idempotency_key: None,
+        kind: models::JobKind::Scrape,
+        pages_fetched: 0,
+        pages_skipped: 0,
+        bytes: 0,
+        stop_reason: None,
     }
 }
 
@@ -435,6 +440,33 @@ fn the_idempotency_store_replays_within_the_window() {
         "the plaintext key must never be written"
     );
     assert!(text.contains("key_hash"));
+}
+
+#[test]
+fn the_idempotency_store_reopens_after_a_persist() {
+    let cfg = managed();
+    let dir = TempDir::new("idem-reopen");
+    {
+        let store = idempotency::IdempotencyStore::open(&cfg, dir.path()).unwrap();
+        match store.store("k-1", 200, "{\"ok\":true}").unwrap() {
+            idempotency::Insert::Inserted(_) => {}
+            idempotency::Insert::Replayed(_) => panic!("first store must insert"),
+        }
+    }
+    // Simulate a process restart: reopen the same on-disk state. The persisted
+    // file is a single snapshot object, so `open` must read it back as a whole
+    // rather than line-by-line — otherwise the store fails to reopen and the
+    // whole managed API refuses to start on the next boot.
+    let store = idempotency::IdempotencyStore::open(&cfg, dir.path()).unwrap();
+    match store.store("k-1", 200, "{\"ok\":false}").unwrap() {
+        idempotency::Insert::Replayed(record) => {
+            assert_eq!(record.body, "{\"ok\":true}");
+        }
+        idempotency::Insert::Inserted(_) => {
+            panic!("a reopened store must replay the persisted record")
+        }
+    }
+    assert_eq!(store.len(), 1);
 }
 
 #[test]

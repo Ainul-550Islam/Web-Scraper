@@ -22,9 +22,12 @@ use crate::usage::aggregate::{summarize, UsageFilter};
 use crate::usage::export::{export_csv, export_jsonl, report_json};
 use crate::usage::ledger::RenderMode;
 
+use super::crawl::{
+    build_crawl_plan, build_map_plan, CrawlJobRunner, MapError, MapOutcome, MapService,
+};
 use super::models::{
-    CreateJobRequest, ErrorBody, ErrorResponse, JobResponse, JobState, ScrapeRequest,
-    ScrapeResponse, RESPONSE_SCHEMA,
+    CrawlRequest, CrawlResponse, CreateJobRequest, ErrorBody, ErrorResponse, JobKind, JobResponse,
+    JobState, MapRequest, MapResponse, ScrapeRequest, ScrapeResponse, RESPONSE_SCHEMA,
 };
 use super::App;
 
@@ -121,6 +124,8 @@ async fn customer_async(app: &App, head: &Head) -> (u16, String) {
     let rest = head.rest();
     match (method, head.segment(), rest) {
         ("POST", Some("scrape"), "") => scrape_once(app, head).await,
+        ("POST", Some("crawl"), "") => crawl(app, head).await,
+        ("POST", Some("map"), "") => map(app, head).await,
         ("POST", Some("jobs"), "") => create_job(app, head).await,
         ("GET", Some("jobs"), "") => list_jobs(app, head).await,
         ("GET", Some("jobs"), id) => get_job(app, head, id).await,
@@ -384,6 +389,7 @@ async fn create_job(app: &App, head: &Head) -> (u16, String) {
         created_at_ms: crate::scrape_api::time_now_ms(),
         started_at_ms: None,
         finished_at_ms: None,
+        kind: super::models::JobKind::Scrape,
         response: None,
         records: Vec::new(),
         artifacts: Vec::new(),
@@ -392,6 +398,10 @@ async fn create_job(app: &App, head: &Head) -> (u16, String) {
         runs_completed: 0,
         cancelled: false,
         idempotency_key: request.scrape.idempotency_key.clone(),
+        pages_fetched: 0,
+        pages_skipped: 0,
+        bytes: 0,
+        stop_reason: None,
     };
     if let Err(e) = app.jobs().create(job) {
         return err(500, ErrorBody::new("internal_error", format!("{e}")));
@@ -677,6 +687,7 @@ fn job_json(job: &super::jobs::JobRecord, app: &App) -> JobResponse {
         status: job.state.as_str().to_string(),
         url: job.request.url.clone(),
         request_id: job.request_id.clone(),
+        kind: job.kind.as_str().to_string(),
         scrape: job.response.clone(),
         records: job.records.clone(),
         artifacts: job.artifacts.clone(),
@@ -686,8 +697,418 @@ fn job_json(job: &super::jobs::JobRecord, app: &App) -> JobResponse {
         finished_at_ms: job.finished_at_ms,
         attempts: job.attempts,
         cancelled: job.cancelled,
+        pages_fetched: job.pages_fetched,
+        pages_skipped: job.pages_skipped,
+        bytes: job.bytes,
+        stop_reason: job.stop_reason.clone(),
         chain: app.ledger_head(),
     }
+}
+
+// ------------------------------------------------------------ /v1/crawl
+
+/// `POST /v1/crawl` — accept a bounded crawl as a managed job.
+///
+/// The start URL is SSRF-checked and the request's bounds are validated
+/// *before* a job is created, so a request that would exceed the operator's
+/// ceilings never enters the queue. The job is driven by
+/// [`CrawlJobRunner`](super::crawl::CrawlJobRunner), which reuses the
+/// single-URL compliance path for every page; progress and the finished
+/// result are read back through `GET /v1/jobs/:id`.
+async fn crawl(app: &App, head: &Head) -> (u16, String) {
+    let principal = match authenticate_key(app, head) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    if let Err(e) = principal.require(Scope::Scrape) {
+        return from_api_error(e);
+    }
+    if !app.managed().jobs.enabled {
+        return err(
+            403,
+            ErrorBody::new(
+                "jobs_disabled",
+                "job submission is disabled on this deployment",
+            ),
+        );
+    }
+    let limits = principal.limits().clone();
+    let key_id = principal.key_id().to_string();
+
+    if let Err(e) = app.limiter().check_quota_for(&key_id, &limits) {
+        app.metrics().note_rate_limited();
+        app.metrics().note_quota_denied();
+        return err(429, metered_error(e));
+    }
+
+    let request: CrawlRequest = match parse_body(head, app.managed()) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    if let Err(e) = crate::scrape_api::validate::validate_crawl_request(app.managed(), &request) {
+        return err(400, e);
+    }
+    // Reject a blocked start URL before a job exists, so the tenant gets the
+    // same `url_rejected` answer a single scrape would give.
+    if let Err(e) = app.service().ssrf_check(&request.url) {
+        return err(400, ErrorBody::new("url_rejected", e.message()));
+    }
+    let host = host_of(&request.url);
+    if !limits.allows_domain(&host) {
+        return err(
+            403,
+            ErrorBody::new(
+                "domain_not_allowed",
+                format!("this key cannot crawl {host}"),
+            ),
+        );
+    }
+
+    // Idempotency: a repeat submit with the same key returns the stored
+    // acceptance, so a retried client cannot queue a second crawl.
+    let idempotency_key = head
+        .idempotency_key
+        .clone()
+        .or_else(|| body_idempotency_key(head));
+    if let Some(key) = &idempotency_key {
+        if let Ok(Some(record)) = app.idempotency().lookup(key) {
+            return (record.status, record.body);
+        }
+    }
+
+    let plan = match build_crawl_plan(app.config(), &request) {
+        Ok(p) => p,
+        Err(e) => {
+            return err(400, ErrorBody::new("invalid_request", format!("{e}")));
+        }
+    };
+
+    let job_id = format!("job-{}", crate::ids::CorrelationId::new());
+    let request_id = crate::ids::CorrelationId::new().to_string();
+    // The job record keeps a single-URL `ScrapeRequest` for the start URL so
+    // the poll shape (`url`, `render`) is uniform across job kinds; the crawl
+    // itself is driven by the plan, not this request.
+    let job_request = ScrapeRequest {
+        url: request.url.clone(),
+        render: request.render,
+        proxy_region: None,
+        session_key: None,
+        extract: Default::default(),
+        format: Default::default(),
+        screenshot: false,
+        wait: Default::default(),
+        webhook_url: None,
+        idempotency_key: None,
+    };
+    let job = super::jobs::JobRecord {
+        id: job_id.clone(),
+        request: job_request,
+        schedule: Default::default(),
+        tenant_id: principal.tenant_id().to_string(),
+        key_id: principal.key_id().to_string(),
+        key_hash: String::new(),
+        state: JobState::Queued,
+        request_id: request_id.clone(),
+        created_at_ms: crate::scrape_api::time_now_ms(),
+        started_at_ms: None,
+        finished_at_ms: None,
+        kind: JobKind::Crawl,
+        response: None,
+        records: Vec::new(),
+        artifacts: Vec::new(),
+        error: None,
+        attempts: 0,
+        runs_completed: 0,
+        cancelled: false,
+        idempotency_key: request.idempotency_key.clone(),
+        pages_fetched: 0,
+        pages_skipped: 0,
+        bytes: 0,
+        stop_reason: None,
+    };
+    if let Err(e) = app.jobs().create(job) {
+        return err(500, ErrorBody::new("internal_error", format!("{e}")));
+    }
+
+    let worker = app.clone();
+    let worker_job = job_id.clone();
+    let worker_plan = plan;
+    let worker_request = request.clone();
+    let worker_tenant = principal.tenant_id().to_string();
+    let worker_key = principal.key_id().to_string();
+    let worker_limits = limits;
+    let worker_webhook = request.webhook_url.clone();
+    let worker_request_id = request_id;
+    tokio::spawn(async move {
+        run_crawl_job(
+            &worker,
+            &worker_job,
+            worker_plan,
+            &worker_request,
+            &worker_tenant,
+            &worker_key,
+            &worker_limits,
+            &worker_webhook,
+            &worker_request_id,
+        )
+        .await;
+    });
+
+    let response = CrawlResponse {
+        schema: RESPONSE_SCHEMA,
+        job_id,
+        status: JobState::Queued.as_str().to_string(),
+        estimated_units: app.pricing().crawl_page_units(request.render, 0),
+        idempotency_replayed: false,
+        chain: app.ledger_head(),
+    };
+    let body = serde_json::to_string(&response).unwrap_or_default();
+    let body = store_idempotent(app, &idempotency_key, 202, &body);
+    (202, body)
+}
+
+/// Drive one crawl job to a terminal state, meter it, and record the outcome.
+#[allow(clippy::too_many_arguments)]
+async fn run_crawl_job(
+    app: &App,
+    job_id: &str,
+    plan: crate::crawl::CrawlPlan,
+    request: &CrawlRequest,
+    tenant_id: &str,
+    key_id: &str,
+    limits: &crate::tenancy::limits::KeyLimits,
+    webhook_url: &Option<String>,
+    request_id: &str,
+) {
+    let Some(job) = app.jobs().get(job_id) else {
+        return;
+    };
+    if job.cancelled {
+        return;
+    }
+    app.jobs()
+        .transition(job_id, JobState::Queued, JobState::Running, |j| {
+            j.started_at_ms = Some(crate::scrape_api::time_now_ms());
+            j.attempts = j.attempts.saturating_add(1);
+        });
+
+    let deadline_secs = app.managed().crawl.deadline_secs;
+    let mut runner = CrawlJobRunner::new(
+        app,
+        plan,
+        job_id.to_string(),
+        request_id.to_string(),
+        request.render,
+        deadline_secs,
+    );
+    let outcome = runner.run(tenant_id, key_id, limits).await;
+    let finished = crate::scrape_api::time_now_ms();
+
+    // Metering is per page, inside `CrawlJobRunner::fetch_page` — each fetched
+    // page is its own ledger entry and its own rate/quota permit, exactly like
+    // a single-URL scrape. The job record only carries the aggregate counts.
+    let units = outcome.usage_units;
+
+    let cancelled = outcome.status == "cancelled";
+    app.jobs().update(job_id, |j| {
+        // A job cancelled mid-crawl (the cancel handler flipped the flag) still
+        // records the progress the runner reached and why it stopped; only the
+        // terminal state itself is left to the cancel handler's own write.
+        if !j.cancelled {
+            j.state = if cancelled {
+                JobState::Cancelled
+            } else {
+                JobState::Done
+            };
+        }
+        j.pages_fetched = outcome.pages_fetched;
+        j.pages_skipped = outcome.pages_skipped;
+        j.bytes = outcome.bytes;
+        j.stop_reason = Some(outcome.stop_reason.clone());
+        j.finished_at_ms = Some(finished);
+    });
+
+    if let Some(url) = webhook_url {
+        deliver_crawl_webhook(app, tenant_id, key_id, url, job_id, &outcome, units).await;
+    }
+}
+
+/// Deliver the crawl-finished webhook.
+///
+/// The payload is crawl-shaped (job id, page counts, stop reason) rather than
+/// a single-URL scrape, but it rides the same signed delivery path so the
+/// tenant gets the same retry/audit trail.
+async fn deliver_crawl_webhook(
+    app: &App,
+    tenant_id: &str,
+    key_id: &str,
+    url: &str,
+    job_id: &str,
+    outcome: &super::crawl::CrawlOutcome,
+    units: u32,
+) {
+    if !app.managed().webhook.enabled {
+        return;
+    }
+    let payload = json!({
+        "schema": RESPONSE_SCHEMA,
+        "event": "crawl.completed",
+        "tenant_id": tenant_id,
+        "key_id": key_id,
+        "job_id": job_id,
+        "status": outcome.status,
+        "pages_fetched": outcome.pages_fetched,
+        "pages_skipped": outcome.pages_skipped,
+        "bytes": outcome.bytes,
+        "stop_reason": outcome.stop_reason,
+        "usage_units": units,
+        "cost": app.pricing().cost(units),
+    });
+    let delivery = super::webhook::Delivery::new(job_id, tenant_id, key_id, url, "crawl.completed");
+    app.webhooks().deliver(&delivery, &payload).await;
+}
+
+// ------------------------------------------------------------ /v1/map
+
+/// `POST /v1/map` — synchronous, bounded URL discovery from one start URL.
+///
+/// A map fetches only the start URL through the same compliance path a scrape
+/// uses, then returns the discovered frontier (links, sitemap entries) it
+/// produced. It is a one-shot discovery, never a crawl: the frontier is
+/// returned, not followed.
+async fn map(app: &App, head: &Head) -> (u16, String) {
+    let principal = match authenticate_key(app, head) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    if let Err(e) = principal.require(Scope::Scrape) {
+        return from_api_error(e);
+    }
+    let limits = principal.limits().clone();
+    let tenant_id = principal.tenant_id().to_string();
+    let key_id = principal.key_id().to_string();
+
+    if let Err(e) = app.limiter().check_quota_for(&key_id, &limits) {
+        app.metrics().note_rate_limited();
+        app.metrics().note_quota_denied();
+        return err(429, metered_error(e));
+    }
+
+    let request: MapRequest = match parse_body(head, app.managed()) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    if let Err(e) = crate::scrape_api::validate::validate_map_request(app.managed(), &request) {
+        return err(400, e);
+    }
+    if let Err(e) = app.service().ssrf_check(&request.url) {
+        return err(400, ErrorBody::new("url_rejected", e.message()));
+    }
+    let host = host_of(&request.url);
+    if !limits.allows_domain(&host) {
+        return err(
+            403,
+            ErrorBody::new("domain_not_allowed", format!("this key cannot map {host}")),
+        );
+    }
+
+    let idempotency_key = head
+        .idempotency_key
+        .clone()
+        .or_else(|| body_idempotency_key(head));
+    if let Some(key) = &idempotency_key {
+        if let Ok(Some(record)) = app.idempotency().lookup(key) {
+            return (record.status, record.body);
+        }
+    }
+
+    let plan = match build_map_plan(app.config(), &request) {
+        Ok(p) => p,
+        Err(e) => {
+            return err(400, ErrorBody::new("invalid_request", format!("{e}")));
+        }
+    };
+
+    let request_id = crate::ids::CorrelationId::new().to_string();
+    let permit = match app.limiter().acquire(&key_id, &limits) {
+        Ok(p) => p,
+        Err(e) => {
+            app.metrics().note_rate_limited();
+            return err(429, metered_error(e));
+        }
+    };
+
+    let result = MapService::run(app, plan, &tenant_id, &key_id, &limits, &request_id).await;
+    drop(permit);
+
+    let outcome: MapOutcome = match result {
+        Ok(o) => o,
+        Err(e) => {
+            // A refusal is metered like any other request: the tenant asked,
+            // and the site or the policy declined.
+            let MapError::Scrape(e) = e;
+            meter(
+                app,
+                &tenant_id,
+                &key_id,
+                &request_id,
+                0,
+                RenderMode::None,
+                false,
+                None,
+                outcome_class(e.status()),
+                e.status(),
+                0,
+                0,
+            );
+            app.metrics().note_managed_request(e.status());
+            return (e.status(), err_json(e.body()));
+        }
+    };
+
+    let units = outcome.usage_units;
+    app.limiter().note_usage(&key_id, units as u64);
+    app.metrics().note_usage_units(units);
+    app.metrics().note_managed_request(200);
+    meter(
+        app,
+        &tenant_id,
+        &key_id,
+        &request_id,
+        units,
+        RenderMode::None,
+        false,
+        None,
+        "ok",
+        200,
+        outcome.bytes,
+        0,
+    );
+
+    let response = MapResponse {
+        schema: RESPONSE_SCHEMA,
+        request_id,
+        url: request.url,
+        urls: outcome.urls,
+        pages_fetched: outcome.pages_fetched,
+        pages_skipped: outcome.pages_skipped,
+        bytes: outcome.bytes,
+        usage_units: units,
+        cost: app.pricing().cost(units),
+        chain: app.ledger_head(),
+    };
+    let body = serde_json::to_string(&response).unwrap_or_default();
+    let body = store_idempotent(app, &idempotency_key, 200, &body);
+    (200, body)
+}
+
+/// Persist a response under an idempotency key when one was supplied, so a
+/// retry replays the stored answer instead of re-running.
+fn store_idempotent(app: &App, key: &Option<String>, status: u16, body: &str) -> String {
+    if let Some(key) = key {
+        let _ = app.idempotency().put_if_absent(key, status, body);
+    }
+    body.to_string()
 }
 
 // ------------------------------------------------------------ /v1/usage
@@ -864,7 +1285,12 @@ async fn admin_rotate_key(app: &App, head: &Head, key: &str) -> (u16, String) {
     if let Err(r) = require_empty_body(head) {
         return r;
     }
-    let id = key.strip_suffix("/rotate").unwrap_or(key);
+    // `key` is the path after `/v1/admin/`, i.e. `keys/<id>/rotate`: strip the
+    // action, then the `keys/` segment, to recover the bare key id.
+    let id = key
+        .strip_suffix("/rotate")
+        .unwrap_or(key)
+        .trim_start_matches("keys/");
     match app.store().rotate_key(id) {
         Ok(generated) => (
             200,
@@ -883,7 +1309,12 @@ async fn admin_revoke_key(app: &App, head: &Head, key: &str) -> (u16, String) {
     if let Err(r) = require_empty_body(head) {
         return r;
     }
-    let id = key.strip_suffix("/revoke").unwrap_or(key);
+    // `key` is the path after `/v1/admin/`, i.e. `keys/<id>/revoke`: strip the
+    // action, then the `keys/` segment, to recover the bare key id.
+    let id = key
+        .strip_suffix("/revoke")
+        .unwrap_or(key)
+        .trim_start_matches("keys/");
     match app.store().revoke_key(id) {
         Ok(record) => (
             200,
@@ -898,7 +1329,12 @@ async fn admin_suspend_key(app: &App, head: &Head, key: &str) -> (u16, String) {
     if let Err(r) = require_empty_body(head) {
         return r;
     }
-    let id = key.strip_suffix("/suspend").unwrap_or(key);
+    // `key` is the path after `/v1/admin/`, i.e. `keys/<id>/suspend`: strip the
+    // action, then the `keys/` segment, to recover the bare key id.
+    let id = key
+        .strip_suffix("/suspend")
+        .unwrap_or(key)
+        .trim_start_matches("keys/");
     match app.store().suspend_key(id) {
         Ok(record) => (
             200,
@@ -1053,8 +1489,11 @@ fn err_json(body: ErrorBody) -> String {
 /// The write never changes the response, but it is never skipped either: a
 /// ledger that quietly stopped advancing would make every later report lie,
 /// so a failure is logged at the level an operator acts on.
+///
+/// Shared with the crawl engine so a crawl page is metered through the exact
+/// same path as a single-URL scrape.
 #[allow(clippy::too_many_arguments)]
-fn meter(
+pub(crate) fn meter(
     app: &App,
     tenant_id: &str,
     key_id: &str,
@@ -1092,7 +1531,7 @@ fn meter(
 
 /// The ledger's outcome class: `ok`, `refused` (policy, SSRF or a limit the
 /// key tripped) or `error` (anything else that went wrong).
-fn outcome_class(status_code: u16) -> &'static str {
+pub(crate) fn outcome_class(status_code: u16) -> &'static str {
     match status_code {
         200 => "ok",
         403 | 429 => "refused",
@@ -1100,7 +1539,7 @@ fn outcome_class(status_code: u16) -> &'static str {
     }
 }
 
-fn metered_error(e: crate::ratelimit::RateLimitError) -> ErrorBody {
+pub(crate) fn metered_error(e: crate::ratelimit::RateLimitError) -> ErrorBody {
     use crate::ratelimit::RateLimitError;
     match e {
         RateLimitError::RateLimited { retry_after_secs } => {

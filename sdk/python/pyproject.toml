@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "harvest-client"
+version = "0.1.0"
+description = "Dependency-free Python client for the Harvest managed scrape API"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[tool.setuptools.packages.find]
+include = ["harvest_client*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

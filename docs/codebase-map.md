@@ -41,19 +41,20 @@ CLI: src/main.rs (clap: run, serve, history, validate, schema, push,
   worker, queue, status, health, jobs, runs, workers, proxies, metrics,
   datasets, config, audit, export, verify, attest, inspect, explain,
   migrate, keys, usage).
-Support: testutil (devtools feature only), error.rs, lib.rs, version.rs
-  (build.rs embeds git describe), migrate.rs, exec.rs (worker loop),
-  supervisor.rs (pool), export parts logic.
+Support: testutil (devtools feature only), error.rs, lib.rs, migrate.rs,
+  exec.rs (worker loop), supervisor.rs (pool), export parts logic. (There is
+  no build.rs; the binary version is the Cargo `version` field, surfaced by
+  clap's `--version` in src/main.rs.)
 ```
 
 Regenerate a module listing: `ls src/*.rs | wc -l`. Cross-module
-integration tests live in `tests/` (33 files: ai_pipeline, artifact_download,
-artifact_integrity, budgets, cli, cli_ops, content_integrity, control_plane,
-crawl_discovery, dist, e2e, engine_layer, examples, export_formats,
-export_parts, faults, final_release, managed_api, openapi_contract, ops_api,
-pg, policy_regression, properties, remote_ai, remote_crawl, remote_export,
-repo_integrity, route_contract, runtime_health, search_contract, security,
-tenancy_security, workflow_devtools).
+integration tests live in `tests/` (34 files: ai_pipeline, artifact_download,
+artifact_integrity, browser_real, budgets, cli, cli_ops, content_integrity,
+control_plane, crawl_discovery, dist, e2e, engine_layer, examples,
+export_formats, export_parts, faults, final_release, managed_api,
+openapi_contract, ops_api, pg, policy_regression, properties, remote_ai,
+remote_crawl, remote_export, repo_integrity, route_contract, runtime_health,
+search_contract, security, tenancy_security, workflow_devtools).
 
 ## React console (web/src/)
 
@@ -95,9 +96,12 @@ test/       harness.tsx (fixture-backed fetch stub), fixtures/ (24 captured
 ## Tooling & packaging
 
 ```
-build.rs            embeds version info (git describe, fallback "dev")
+Cargo.toml          version = "0.10.0"; the binary version is this field
+                   (surfaced by clap's --version); [package].include is
+                   explicit, with /sdk listed and no stale entries
 tools/check_links.py  relative-markdown-link checker (`make links`)
-Makefile            fmt/lint/test/build/links/smoke/buyer-e2e/all
+tools/gen_sdk_types.py  regenerates the SDK type files from docs/openapi.json
+Makefile            fmt/lint/test/build/links/sdk-check/sdk-test/smoke/buyer-e2e/all
 demo/server.py      deterministic mock site for examples/config.basic.json
 examples/*.json     validated by tests/examples.rs (5 configs)
 docs/               api/ (27) · pages/ (30, including the index) · adr/ · modules/ · this map · buyer docs

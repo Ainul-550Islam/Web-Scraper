@@ -61,6 +61,18 @@ fn unix_now() -> u64 {
         .unwrap_or(0)
 }
 
+/// Stable, short digest key for a job's lease heartbeat. The 12-byte SHA-256
+/// prefix is short enough to be a cheap, deterministic redis key and long
+/// enough to make collisions across a fleet's job payloads negligible.
+fn lease_key(raw: &str) -> String {
+    let d = sha2::Sha256::digest(raw.as_bytes());
+    let mut s = String::with_capacity(24);
+    for b in d.iter().take(12) {
+        s.push_str(&format!("{b:02x}"));
+    }
+    format!("lease:{s}")
+}
+
 fn expire_at(cfg: &Config) -> Option<u64> {
     (cfg.scheduling.job_max_age_secs > 0).then(|| {
         std::time::SystemTime::now()
@@ -249,12 +261,7 @@ impl Queue {
     }
 
     fn lease_key(&self, raw: &str) -> String {
-        let d = sha2::Sha256::digest(raw.as_bytes());
-        let mut s = String::with_capacity(24);
-        for b in d.iter().take(12) {
-            s.push_str(&format!("{b:02x}"));
-        }
-        format!("lease:{s}")
+        lease_key(raw)
     }
 
     /// Claim/refresh the lease for an in-flight job. The value is the

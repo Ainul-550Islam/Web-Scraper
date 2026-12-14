@@ -243,8 +243,28 @@ impl TenancyStore {
         Ok(tenant)
     }
 
+    /// Look up a tenant by its human-readable name (exact, trimmed).
+    pub fn get_tenant_by_name(&self, name: &str) -> Option<Tenant> {
+        let _ = self.refresh();
+        let name = name.trim();
+        self.lock()
+            .ok()?
+            .tenants
+            .iter()
+            .find(|t| t.name == name)
+            .cloned()
+    }
+
     /// Create a tenant with a generated id on an open store.
+    ///
+    /// Idempotent by name: a repeated provisioning call (the CLI
+    /// `harvest keys tenant --name …` or `POST /v1/admin/tenants`) returns
+    /// the existing record instead of accumulating duplicate-name tenants,
+    /// which would silently split keys and quota across records.
     pub fn new_tenant(&self, name: &str) -> StoreResult<Tenant> {
+        if let Some(existing) = self.get_tenant_by_name(name) {
+            return Ok(existing);
+        }
         let tenant = Tenant::create(name).map_err(StoreError::Invalid)?;
         self.create_tenant(tenant.id.clone(), name)
     }

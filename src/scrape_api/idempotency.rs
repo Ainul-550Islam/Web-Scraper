@@ -5,10 +5,12 @@
 //! response instead of doing the work twice — which matters because the work
 //! is billed.
 //!
-//! The store is a single append-only JSONL file under a mutex: the check and
+//! The store is a single atomic snapshot file under a mutex: the check and
 //! the store are one critical section, so two concurrent requests with the
-//! same key cannot both miss. Records are keyed by the SHA-256 of the key so
-//! the file never contains a caller's secret, and bounded by
+//! same key cannot both miss. The whole record set is written as one JSON
+//! `Snapshot` object (see `persist`) via an atomic write, and read back as a
+//! single `Snapshot` (see `load`). Records are keyed by the SHA-256 of the key
+//! so the file never contains a caller's secret, and bounded by
 //! `idempotency_max_records` so it cannot grow without limit.
 
 use std::collections::BTreeMap;
@@ -99,12 +101,20 @@ impl IdempotencyStore {
         if self.path.exists() {
             let text = fsutil::read_bounded(&self.path, 4 * 1024 * 1024)
                 .with_context(|| format!("cannot read idempotency file {}", self.path.display()))?;
-            for line in String::from_utf8_lossy(&text).lines() {
-                if line.trim().is_empty() {
-                    continue;
+            let text = String::from_utf8_lossy(&text);
+            if !text.trim().is_empty() {
+                // The file is written as one atomic `Snapshot` object (see
+                // `persist`), so read the whole file back as a single `Snapshot`
+                // rather than parsing it line-by-line. Parsing line-by-line
+                // would reject the snapshot's `{"records":[...]}` shape and make
+                // the store fail to reopen after the first persist — which takes
+                // the whole managed API down on restart.
+                let snap: Snapshot = serde_json::from_str(text.as_ref()).with_context(|| {
+                    format!("cannot parse idempotency file {}", self.path.display())
+                })?;
+                for rec in snap.records {
+                    map.insert(rec.key_hash.clone(), rec);
                 }
-                let rec: Record = serde_json::from_str(line)?;
-                map.insert(rec.key_hash.clone(), rec);
             }
         }
         let mut guard = self.cache();

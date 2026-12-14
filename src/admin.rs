@@ -755,9 +755,13 @@ fn control_body_limit(route_key: &str) -> Option<u64> {
     match route_key {
         "/control/crawl" | "/control/export" | "/control/ai" => Some(COMMAND_BODY_LIMIT),
         "/control/jobs/:id/cancel" => Some(COMMAND_BODY_LIMIT),
-        "/v1/scrape" | "/v1/jobs" | "/v1/jobs/:id/cancel" => {
-            Some(crate::config::ManagedApiCfg::default().max_request_bytes)
-        }
+        "/v1/scrape"
+        | "/v1/crawl"
+        | "/v1/map"
+        | "/v1/jobs"
+        | "/v1/jobs/:id/cancel"
+        | "/v1/admin/tenants"
+        | "/v1/admin/keys" => Some(crate::config::ManagedApiCfg::default().max_request_bytes),
         _ => None,
     }
 }
@@ -860,6 +864,8 @@ fn managed_route(method: &str, route: &str) -> bool {
     matches!(
         (method, route),
         ("POST", "/v1/scrape")
+            | ("POST", "/v1/crawl")
+            | ("POST", "/v1/map")
             | ("POST", "/v1/jobs")
             | ("GET", "/v1/jobs")
             | ("GET", "/v1/jobs/:id")

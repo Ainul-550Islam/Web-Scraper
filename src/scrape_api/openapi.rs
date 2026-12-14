@@ -195,6 +195,148 @@ fn scrape_request_schema() -> Value {
     })
 }
 
+fn crawl_request_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["url"],
+        "properties": {
+            "url": {
+                "type": "string",
+                "format": "uri",
+                "maxLength": crate::config::V1_MAX_URL_LEN,
+                "description": "Absolute http(s) start URL. SSRF-checked before anything else; every discovered URL and redirect hop is re-checked by the engine.",
+            },
+            "max_pages": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": crate::config::V1_CRAWL_MAX_PAGES_CEILING,
+                "description": "Maximum pages to fetch. Omitted means the operator's ceiling.",
+            },
+            "max_depth": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": crate::config::V1_CRAWL_MAX_DEPTH_CEILING,
+                "description": "Maximum link depth below the start URL. Omitted means the operator's ceiling.",
+            },
+            "include": {
+                "type": "array",
+                "maxItems": crate::config::V1_CRAWL_FILTER_MAX_ENTRIES,
+                "items": { "type": "string", "maxLength": crate::config::V1_CRAWL_FILTER_MAX_LEN },
+                "description": "Substring include filter; a URL is kept only if it contains one of these entries (empty = no filter).",
+            },
+            "exclude": {
+                "type": "array",
+                "maxItems": crate::config::V1_CRAWL_FILTER_MAX_ENTRIES,
+                "items": { "type": "string", "maxLength": crate::config::V1_CRAWL_FILTER_MAX_LEN },
+                "description": "Substring exclude filter, evaluated before include.",
+            },
+            "allow_subdomains": {
+                "type": "boolean",
+                "default": false,
+                "description": "When true, the frontier may leave the start host (including its subdomains). Off by default.",
+            },
+            "format": {
+                "type": "string",
+                "enum": ["html", "text", "markdown", "json"],
+                "default": "html",
+                "description": "Output format applied to each fetched page's body. `screenshot` is not supported by crawl.",
+            },
+            "render": { "type": "string", "enum": ["none", "browser"], "default": "none" },
+            "webhook_url": {
+                "type": "string",
+                "format": "uri",
+                "description": "Public https callback fired once the crawl reaches a terminal state. HMAC-SHA256 signed and retried.",
+            },
+            "idempotency_key": { "type": "string", "maxLength": 128 },
+        },
+        "additionalProperties": false,
+    })
+}
+
+fn crawl_response_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["schema", "job_id", "status", "estimated_units", "idempotency_replayed", "chain"],
+        "properties": {
+            "schema": { "type": "integer", "enum": [RESPONSE_SCHEMA] },
+            "job_id": { "type": "string" },
+            "status": { "type": "string", "enum": ["queued"] },
+            "estimated_units": { "type": "integer", "minimum": 0, "description": "Lower-bound metered-unit estimate for the crawl." },
+            "idempotency_replayed": { "type": "boolean" },
+            "chain": chain_schema(),
+        },
+        "additionalProperties": false,
+    })
+}
+
+fn map_request_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["url"],
+        "properties": {
+            "url": {
+                "type": "string",
+                "format": "uri",
+                "maxLength": crate::config::V1_MAX_URL_LEN,
+                "description": "Absolute http(s) start URL. SSRF-checked before anything else.",
+            },
+            "max_urls": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": crate::config::V1_CRAWL_MAP_MAX_URLS,
+                "description": "Maximum URLs to discover. Omitted means the operator's ceiling.",
+            },
+            "max_depth": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": crate::config::V1_CRAWL_MAX_DEPTH_CEILING,
+            },
+            "include": {
+                "type": "array",
+                "maxItems": crate::config::V1_CRAWL_FILTER_MAX_ENTRIES,
+                "items": { "type": "string", "maxLength": crate::config::V1_CRAWL_FILTER_MAX_LEN },
+            },
+            "exclude": {
+                "type": "array",
+                "maxItems": crate::config::V1_CRAWL_FILTER_MAX_ENTRIES,
+                "items": { "type": "string", "maxLength": crate::config::V1_CRAWL_FILTER_MAX_LEN },
+            },
+            "allow_subdomains": { "type": "boolean", "default": false },
+            "webhook_url": {
+                "type": "string",
+                "format": "uri",
+                "description": "Public https callback fired once the map completes. HMAC-SHA256 signed and retried.",
+            },
+            "idempotency_key": { "type": "string", "maxLength": 128 },
+        },
+        "additionalProperties": false,
+    })
+}
+
+fn map_response_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["schema", "request_id", "url", "urls", "pages_fetched", "pages_skipped", "bytes", "usage_units", "cost", "chain"],
+        "properties": {
+            "schema": { "type": "integer", "enum": [RESPONSE_SCHEMA] },
+            "request_id": { "type": "string" },
+            "url": { "type": "string", "format": "uri" },
+            "urls": {
+                "type": "array",
+                "description": "Every URL discovered, deduplicated, in discovery order.",
+                "items": { "type": "string", "format": "uri" },
+            },
+            "pages_fetched": { "type": "integer", "minimum": 0 },
+            "pages_skipped": { "type": "integer", "minimum": 0 },
+            "bytes": { "type": "integer", "minimum": 0 },
+            "usage_units": { "type": "integer", "minimum": 0 },
+            "cost": { "type": "string" },
+            "chain": chain_schema(),
+        },
+        "additionalProperties": false,
+    })
+}
+
 /// Build the whole document.
 pub fn spec(cfg: &ManagedApiCfg) -> Value {
     let mut paths = Map::new();
@@ -234,6 +376,80 @@ pub fn spec(cfg: &ManagedApiCfg) -> Value {
                         }
                     },
                     "4xx": error_response("the request was rejected"),
+                    "default": error_response("an internal error"),
+                }
+            }
+        }),
+    );
+
+    paths.insert(
+        "/v1/crawl".to_string(),
+        json!({
+            "post": {
+                "operationId": "crawl",
+                "summary": "Start a bounded crawl job.",
+                "description": "Accepts a start URL and bounds, then runs a frontier-driven crawl as a managed job. Every page is fetched through the same SSRF/robots/politeness compliance path as a single scrape, and metered per page. Progress and the finished result are read back through GET /v1/jobs/{job_id}.",
+                "security": [{ "apiKey": [] }],
+                "parameters": [idempotency_parameter()],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": crawl_request_schema()
+                        }
+                    }
+                },
+                "responses": {
+                    "202": {
+                        "description": "The crawl job was queued.",
+                        "content": {
+                            "application/json": {
+                                "schema": crawl_response_schema()
+                            }
+                        }
+                    },
+                    "400": error_response("the request was rejected (invalid bounds, filters or start URL)"),
+                    "401": error_response("missing or invalid api key"),
+                    "403": error_response("the api key does not have the required scope, or the start domain is not allowed"),
+                    "409": error_response("the key exists but is suspended, expired or revoked"),
+                    "429": error_response("a limit was exhausted"),
+                    "default": error_response("an internal error"),
+                }
+            }
+        }),
+    );
+
+    paths.insert(
+        "/v1/map".to_string(),
+        json!({
+            "post": {
+                "operationId": "map",
+                "summary": "Discover URLs from a start URL, synchronously.",
+                "description": "Fetches the start URL through the same compliance path as a scrape, then returns the discovered frontier (links, sitemap entries) without page bodies. It is a one-shot discovery, never a crawl: the frontier is returned, not followed.",
+                "security": [{ "apiKey": [] }],
+                "parameters": [idempotency_parameter()],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": map_request_schema()
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "The discovery completed.",
+                        "content": {
+                            "application/json": {
+                                "schema": map_response_schema()
+                            }
+                        }
+                    },
+                    "400": error_response("the request was rejected (invalid bounds, filters or start URL)"),
+                    "401": error_response("missing or invalid api key"),
+                    "403": error_response("the api key does not have the required scope, or the start domain is not allowed"),
+                    "409": error_response("the key exists but is suspended, expired or revoked"),
+                    "429": error_response("a limit was exhausted"),
                     "default": error_response("an internal error"),
                 }
             }
@@ -473,6 +689,10 @@ pub fn spec(cfg: &ManagedApiCfg) -> Value {
         json!({
             "ScrapeRequest": scrape_request_schema(),
             "ScrapeResponse": scrape_response_schema(),
+            "CrawlRequest": crawl_request_schema(),
+            "CrawlResponse": crawl_response_schema(),
+            "MapRequest": map_request_schema(),
+            "MapResponse": map_response_schema(),
             "JobResponse": job_response_schema(),
             "Error": error_schema(),
             "ChainHead": chain_schema(),
@@ -586,6 +806,14 @@ pub fn config_summary(cfg: &ManagedApiCfg) -> Value {
             "rate": cfg.pricing.rate,
             "base_units": cfg.pricing.base_units,
         },
+        "crawl": {
+            "max_pages_ceiling": cfg.crawl.max_pages_ceiling,
+            "max_depth_ceiling": cfg.crawl.max_depth_ceiling,
+            "deadline_secs": cfg.crawl.deadline_secs,
+            "max_total_bytes": cfg.crawl.max_total_bytes,
+            "map_max_urls": cfg.crawl.map_max_urls,
+            "max_links_per_page": cfg.crawl.max_links_per_page,
+        },
     })
 }
 
@@ -594,7 +822,7 @@ pub fn summary(cfg: &ManagedApiCfg) -> Value {
     json!({
         "openapi": OPENAPI_VERSION,
         "request_bytes": cfg.max_request_bytes,
-        "paths": ["/v1/scrape", "/v1/jobs", "/v1/jobs/{job_id}", "/v1/jobs/{job_id}/cancel", "/v1/usage", "/v1/openapi.json"],
+        "paths": ["/v1/scrape", "/v1/crawl", "/v1/map", "/v1/jobs", "/v1/jobs/{job_id}", "/v1/jobs/{job_id}/cancel", "/v1/usage", "/v1/openapi.json"],
         "auth": "bearer api key (hv1_...)",
         "signing": {
             "header": WEBHOOK_SIGNATURE_HEADER,
@@ -616,6 +844,8 @@ pub fn validate(doc: &Value) -> Result<(), String> {
     }
     let required = [
         "/v1/scrape",
+        "/v1/crawl",
+        "/v1/map",
         "/v1/jobs",
         "/v1/jobs/{job_id}",
         "/v1/jobs/{job_id}/cancel",

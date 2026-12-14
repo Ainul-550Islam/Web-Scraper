@@ -56,6 +56,7 @@ a test exists that exercises it (run `cargo test --all-features` /
 | Append-only hash-chained usage ledger | `src/usage/ledger.rs` | core | ledger.rs | src/usage/tests.rs (24); tests/managed_api.rs |
 | Usage aggregation (per key / per day / totals) + JSONL/CSV export | `src/usage/aggregate.rs`, `src/usage/export.rs` | core | aggregate.rs, export.rs | src/usage/tests.rs; `GET /v1/usage`, `POST /v1/admin/usage/export` |
 | `POST /v1/scrape` (+ idempotent replay), `/v1/jobs*`, `/v1/usage` | `src/scrape_api/handlers.rs`, `src/scrape_api/service.rs` | core (off by default) | handlers.rs, service.rs | tests/managed_api.rs (18); tests/route_contract.rs pins every route |
+| `POST /v1/crawl` (bounded crawl job) + `POST /v1/map` (bounded discovery) | `src/scrape_api/handlers.rs`, `src/scrape_api/crawl.rs` | core (off by default) | crawl.rs, handlers.rs | tests/managed_crawl.rs; tests/route_contract.rs pins both routes; tests/tenancy_security.rs |
 | Job queue: bounded repeats, cancellation, terminal-job conflict | `src/scrape_api/jobs.rs` | core (off by default) | jobs.rs | tests/managed_api.rs; src/scrape_api/tests.rs (30) |
 | HMAC-SHA256 webhooks, retry ladder, dead-letter | `src/scrape_api/webhook.rs` | core (off by default) | webhook.rs | tests/managed_api.rs; src/scrape_api/tests.rs |
 | Generated OpenAPI 3.1 + checked-in byte-identical copy | `src/scrape_api/openapi.rs` | core | openapi.rs | tests/openapi_contract.rs (7); docs/openapi.json; `GET /v1/openapi.json` |
@@ -67,13 +68,47 @@ a test exists that exercises it (run `cargo test --all-features` /
 | Health summary (6 groups) on Overview | `web/src/features/overview/Overview/HealthSummary.tsx` | — | HealthSummary.tsx | overview-health-summary.test.tsx |
 | Quality funnel w/ separate quarantine | `web/src/features/quality/` | — | Quality.tsx | quality page test (existing suite) |
 | API Explorer (manifest-pinned) | `web/src/features/api/` | — | ApiExplorer.tsx | api-explorer page + contract tests |
+| Browser rendering (JS-built pages) | `src/browser/`, `src/scrape_api/service.rs` | feature `browser` (opt-in) | api.rs, runtime.rs, config.rs, service.rs `render_browser` | `POST /v1/scrape` with `render: "browser"`; Browser Studio in the console |
+| Browser Studio console (render/preview/actions) | `web/src/features/browser-studio/` | — | BrowserStudio.tsx, ElementPicker.tsx, InteractionBuilder.tsx | no dedicated browser-studio test file (console coverage is counted in the 394 Vitest suite) |
+| SDK types generated from the OpenAPI doc | `tools/gen_sdk_types.py` | core | gen_sdk_types.py | `python3 tools/gen_sdk_types.py --check` (drift tripwire) |
+| Python SDK (`harvest-client`) | `sdk/python/` | core | client.py, errors.py | `cd sdk/python && python3 -m pytest` |
+| TypeScript SDK (`harvest-client`) | `sdk/typescript/` | core | client.ts, errors.ts | `cd sdk/typescript && npm test` |
 | Loopback-open / bearer-gated auth + redaction | `src/admin.rs` | core | admin.rs | tests/security.rs; buyer-demo §Y |
 
-Not offered (so buyers don't hunt for it): JS-rendered browser automation
-(`browser_launch` is a best-effort headless fetch hook), cloud dashboards,
-GUI config POST, asymmetric artifact signing, role-based access control, and
-arbitrary server-side command execution. Bounded crawl/export/AI job endpoints
-are available under `/control/*`; they are not a shell or general-purpose
+## Browser rendering — real status
+
+Browser rendering is **real and opt-in**, not a stub, but it is not part of the
+default build. The status of each piece, read from the code:
+
+- **Feature-gated.** `src/browser/` compiles only under the `browser` cargo
+  feature (`browser = ["tokio/process", "dep:base64"]`). The default build
+  has no browser code.
+- **WebDriver-backed.** `BrowserRuntime` connects to the `browser.webdriver_url`
+  endpoint (validated as a credential-free http(s) URL) or spawns a chromedriver
+  on loopback and polls `/status` before using it.
+- **Reachable through the managed API.** `POST /v1/scrape` accepts
+  `render: "browser"` (plus `screenshot`); `src/scrape_api/service.rs`
+  `render_browser` builds a `Navigate` step, optionally waits, drives the
+  browser, and stores the screenshot as an artifact. Without the `browser`
+  feature the request is refused with an error naming the feature.
+- **Console UI.** The console's Browser Studio drives the same browser API.
+- **Artifact store.** Screenshots are stored and validated as PNG (magic bytes
+  checked), alongside `dom`/`html`/`trace`/`download`/`challenge` kinds.
+
+**Real-Chromium verification:** a real-Chromium integration test exists at
+`tests/browser_real.rs`, gated by `HARVEST_TEST_BROWSER` and the `browser`
+feature, which serves a JS-built page, extracts the rendered text and checks the
+screenshot PNG signature. It **was not run in this session** — no Chromium or
+chromedriver is available in this environment — so it skips cleanly by default.
+A run against a real WebDriver endpoint is required to confirm the
+WebDriver-backed path end to end.
+
+Not offered (so buyers don't hunt for it): anti-bot/CAPTCHA or fingerprint
+bypass (**not** to be confused with ordinary `render: "browser"` rendering,
+which is supported and described above), cloud dashboards, GUI config POST,
+asymmetric artifact signing, role-based access control, and arbitrary
+server-side command execution. Bounded crawl/export/AI job endpoints are
+available under `/control/*`; they are not a shell or general-purpose
 execution API. This build's control-plane AI provider table contains only
 `deterministic-local` and `disabled`; setting `external_allowed` cannot add an
 unregistered hosted provider. **Any CAPTCHA, bot-detection, fingerprint or

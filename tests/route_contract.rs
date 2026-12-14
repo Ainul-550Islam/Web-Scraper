@@ -92,7 +92,7 @@ fn open_routes_are_exactly_health_and_live() {
 #[test]
 fn mutations_are_only_the_documented_set() {
     // Every POST is a mutation, so the set is pinned: the two operator
-    // actions, the four control-plane submissions, the three customer
+    // actions, the four control-plane submissions, the five customer
     // mutations and the six operator-half key/usage mutations. Each is
     // authenticated, bounded, audited and idempotent where it matters.
     let routes = manifest_routes();
@@ -111,6 +111,8 @@ fn mutations_are_only_the_documented_set() {
             "/control/ai".to_string(),
             "/control/jobs/:id/cancel".to_string(),
             "/v1/scrape".to_string(),
+            "/v1/crawl".to_string(),
+            "/v1/map".to_string(),
             "/v1/jobs".to_string(),
             "/v1/jobs/:id/cancel".to_string(),
             "/v1/admin/tenants".to_string(),

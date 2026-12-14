@@ -13,6 +13,7 @@
 //!
 //! See `docs/modules/scrape_api.md`.
 
+pub mod crawl;
 pub mod handlers;
 pub mod idempotency;
 pub mod jobs;
@@ -119,7 +120,20 @@ struct AppInner {
     service: service::ScrapeService,
     pricing: pricing::Pricing,
     webhooks: webhook::WebhookSender,
-    rt: tokio::runtime::Runtime,
+    rt: Option<tokio::runtime::Runtime>,
+}
+
+impl Drop for AppInner {
+    fn drop(&mut self) {
+        // The managed API runtime is built on the admin server's async
+        // context, so it is always dropped from inside an async context —
+        // a plain `Runtime::drop` panics there ("Cannot drop a runtime in
+        // a context where blocking is not allowed"). Hand the shutdown to
+        // the runtime's own threads instead of blocking on it.
+        if let Some(rt) = self.rt.take() {
+            rt.shutdown_background();
+        }
+    }
 }
 
 impl App {
@@ -161,7 +175,7 @@ impl App {
                 service,
                 pricing,
                 webhooks,
-                rt,
+                rt: Some(rt),
             }),
         })
     }
@@ -211,7 +225,10 @@ impl App {
     }
 
     pub fn rt(&self) -> &tokio::runtime::Runtime {
-        &self.inner.rt
+        self.inner
+            .rt
+            .as_ref()
+            .expect("managed API runtime is live while the app is in use")
     }
 
     /// The head of the usage ledger, echoed on every response so a caller

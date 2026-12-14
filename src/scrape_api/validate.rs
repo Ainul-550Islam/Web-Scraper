@@ -6,13 +6,14 @@
 //! one names the field it failed on.
 
 use crate::config::ManagedApiCfg;
-use crate::scrape_api::models::{ErrorBody, OutputFormat, ScrapeRequest};
+use crate::scrape_api::models::{CrawlRequest, ErrorBody, MapRequest, OutputFormat, ScrapeRequest};
 use crate::usage::ledger::RenderMode;
 
 /// Request-side error codes.
 pub const ERR_INVALID_REQUEST: &str = "invalid_request";
 pub const ERR_URL_REJECTED: &str = "url_rejected";
 pub const ERR_WEBHOOK_INVALID: &str = "webhook_invalid";
+pub const ERR_BOUND_EXCEEDED: &str = "bound_exceeded";
 
 /// Validate a request against the operator's configuration.
 pub fn validate_request(cfg: &ManagedApiCfg, req: &ScrapeRequest) -> Result<(), ErrorBody> {
@@ -242,4 +243,114 @@ pub fn validate_webhook_url(cfg: &ManagedApiCfg, url: &str) -> Result<(), ErrorB
 /// stable code rather than an internal one.
 pub fn ssrf_error(err: &crate::ssrf::SsrfError) -> ErrorBody {
     ErrorBody::new(ERR_URL_REJECTED, err.message())
+}
+
+/// Validate a crawl request's bounds and filters.
+///
+/// A request that asks for more than the configured ceiling is rejected with
+/// `400 bound_exceeded`, never silently clamped: a caller that asks for a
+/// million pages should learn that is not permitted, not have it quietly
+/// reduced to something smaller and billed for the smaller run.
+pub fn validate_crawl_request(cfg: &ManagedApiCfg, req: &CrawlRequest) -> Result<(), ErrorBody> {
+    validate_url(&req.url)?;
+    let crawl = &cfg.crawl;
+    if let Some(max_pages) = req.max_pages {
+        if max_pages == 0 || max_pages > crawl.max_pages_ceiling {
+            return Err(ErrorBody::new(
+                ERR_BOUND_EXCEEDED,
+                format!(
+                    "max_pages must be in 1..={} (got {max_pages})",
+                    crawl.max_pages_ceiling
+                ),
+            ));
+        }
+    }
+    if let Some(max_depth) = req.max_depth {
+        if max_depth > crawl.max_depth_ceiling {
+            return Err(ErrorBody::new(
+                ERR_BOUND_EXCEEDED,
+                format!(
+                    "max_depth must be in 0..={} (got {max_depth})",
+                    crawl.max_depth_ceiling
+                ),
+            ));
+        }
+    }
+    validate_crawl_filters(&req.include, &req.exclude)?;
+    match req.format {
+        OutputFormat::Html | OutputFormat::Text | OutputFormat::Markdown | OutputFormat::Json => {}
+        OutputFormat::Screenshot => {
+            return Err(ErrorBody::new(
+                ERR_INVALID_REQUEST,
+                "format \"screenshot\" is not supported by crawl",
+            ));
+        }
+    }
+    match req.render {
+        RenderMode::None | RenderMode::Browser => {}
+    }
+    if let Some(url) = &req.webhook_url {
+        validate_webhook_url(cfg, url)?;
+    }
+    Ok(())
+}
+
+/// Validate a synchronous map request's bounds and filters.
+pub fn validate_map_request(cfg: &ManagedApiCfg, req: &MapRequest) -> Result<(), ErrorBody> {
+    validate_url(&req.url)?;
+    let crawl = &cfg.crawl;
+    if let Some(max_urls) = req.max_urls {
+        if max_urls == 0 || max_urls > crawl.map_max_urls {
+            return Err(ErrorBody::new(
+                ERR_BOUND_EXCEEDED,
+                format!(
+                    "max_urls must be in 1..={} (got {max_urls})",
+                    crawl.map_max_urls
+                ),
+            ));
+        }
+    }
+    if let Some(max_depth) = req.max_depth {
+        if max_depth > crawl.max_depth_ceiling {
+            return Err(ErrorBody::new(
+                ERR_BOUND_EXCEEDED,
+                format!(
+                    "max_depth must be in 0..={} (got {max_depth})",
+                    crawl.max_depth_ceiling
+                ),
+            ));
+        }
+    }
+    validate_crawl_filters(&req.include, &req.exclude)?;
+    if let Some(url) = &req.webhook_url {
+        validate_webhook_url(cfg, url)?;
+    }
+    Ok(())
+}
+
+/// Shared filter validation for crawl and map.
+fn validate_crawl_filters(include: &[String], exclude: &[String]) -> Result<(), ErrorBody> {
+    let total = include.len() + exclude.len();
+    if total > crate::config::V1_CRAWL_FILTER_MAX_ENTRIES {
+        return Err(ErrorBody::new(
+            ERR_INVALID_REQUEST,
+            format!(
+                "include and exclude together may hold at most {} entries",
+                crate::config::V1_CRAWL_FILTER_MAX_ENTRIES
+            ),
+        ));
+    }
+    for entry in include.iter().chain(exclude.iter()) {
+        if entry.len() > crate::config::V1_CRAWL_FILTER_MAX_LEN {
+            return Err(ErrorBody::new(
+                ERR_INVALID_REQUEST,
+                format!(
+                    "filter entries may be at most {} bytes (got {})",
+                    crate::config::V1_CRAWL_FILTER_MAX_LEN,
+                    entry.len()
+                ),
+            ));
+        }
+    }
+    Ok(())
 }

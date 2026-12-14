@@ -11,6 +11,9 @@ same fetch/extract/transform machinery the scheduler uses, metered through an
 append-only ledger, and returned in one canonical envelope. The operator
 half delegates to machinery that already exists too.
 
+The bounded-crawl endpoints build on exactly the same surface and are documented
+separately: [managed crawl API — `POST /v1/crawl` and `POST /v1/map`](./27-managed-crawl-api.md).
+
 ## Authentication
 
 | Surface | Credential | Where it comes from |

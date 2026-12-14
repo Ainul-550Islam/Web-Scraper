@@ -1710,11 +1710,22 @@ fn cmd_keys(action: KeysAction) -> Result<()> {
             let tenant_id =
                 harvest::tenancy::TenantId::parse(&tenant).map_err(|e| anyhow::anyhow!("{e}"))?;
             // `--tenant-name` is the human-readable name the tenant is
-            // registered under; an unknown tenant is created on demand so a
-            // fresh deployment does not need a separate provisioning step.
-            if store.get_tenant(&tenant_id).is_none() {
-                store.create_tenant(tenant_id, name.as_deref().unwrap_or(&tenant))?;
-            }
+            // registered under. Resolve the tenant by id first, then by name
+            // (so `keys tenant --name acme` + `keys create --tenant acme`
+            // attach the key to the same record), and only create on demand
+            // when neither matches — a fresh deployment then needs no
+            // separate provisioning step.
+            let resolved = store
+                .get_tenant(&tenant_id)
+                .or_else(|| store.get_tenant_by_name(&tenant))
+                .map(|t| t.id);
+            let tenant_id = match resolved {
+                Some(existing) => existing,
+                None => {
+                    store.create_tenant(tenant_id.clone(), name.as_deref().unwrap_or(&tenant))?;
+                    tenant_id
+                }
+            };
             let scope_set = if scopes.is_empty() {
                 harvest::tenancy::ScopeSet::from(vec![harvest::tenancy::Scope::Scrape])
             } else {
@@ -1731,7 +1742,12 @@ fn cmd_keys(action: KeysAction) -> Result<()> {
                 scopes: scope_set,
             };
             limits.validate().map_err(|e| anyhow::anyhow!("{e}"))?;
-            let generated = store.create_key(&tenant, limits.scopes.clone(), limits, expires_at)?;
+            let generated = store.create_key(
+                tenant_id.as_str(),
+                limits.scopes.clone(),
+                limits,
+                expires_at,
+            )?;
             // The one and only time the plaintext is printed. It is not stored,
             // not logged and not echoed by any other command.
             println!(

@@ -56,13 +56,126 @@
   store/ledger/webhook), `tests/tenancy_security.rs` (11), `tests/openapi_contract.rs`
   (7); `tests/route_contract.rs` pins the new routes; `src/browser/tests.rs`
   adds the browser subsystem's cross-module corpus; `repo_integrity` now passes
-  5/5. Engine total: **1021 passed / 0 failed** with
-  `cargo test --locked --all-features` (36 binaries); console **394 passed /
+  5/5. Engine total: **1056 passed / 0 failed** with
+  `cargo test --locked --all-features` (37 binaries); console **394 passed /
   0 failed** (129 files).
 - **Docs**: `docs/api/26-managed-scrape-api.md`, `docs/modules/` entries for the
   five new modules, and three new `docs/pages/` guides (API Keys, Usage,
   Browser Studio).
 - fmt/clippy `-D warnings` clean.
+
+### Managed crawl + map API
+- **Two tenant-facing endpoints** built on the managed scrape surface, sharing
+  its machinery — no second engine, fetcher, queue, limiter or ledger:
+  `POST /v1/crawl` accepts a **bounded crawl** from one start URL, answers
+  `202` with a job id, and results are read back through the existing
+  `GET /v1/jobs/:id`. `POST /v1/map` is a **synchronous, bounded URL
+  discovery** from one start URL (links, sitemap entries, `robots.txt`
+  sitemaps) with no page bodies, answered `200` inline.
+- **Reuse, not duplication**: both are driven by `src/crawl::CrawlPlan`
+  (`admit`/`next`/`expand`/`seed`/`seed_sitemap`/`robots`) and the managed
+  scrape service per page, and they record into the existing `JobRegistry`
+  with a new job **kind** (`crawl`) — no new registry. The crawl job record
+  gains progress fields (`pages_fetched`, `pages_skipped`, `bytes`,
+  `stop_reason`).
+- **Scope vocabulary is closed**: `POST /v1/crawl` and `POST /v1/map` submit
+  under the existing **`scrape`** scope; reading/cancelling the crawl job uses
+  the existing `jobs_read` / `jobs_write`. No new scope variant was added.
+- **Safety, each covered by a test**: the start URL is SSRF-checked before a
+  job exists and the engine re-checks every discovered URL and every redirect
+  hop; same host by default (other hosts only in the key's allowed domains,
+  and a disallowed host is **skipped and counted**, never fetched); robots is
+  respected through the engine's own code path (a denial is a skip, not a
+  retry loop); every fetched page is metered through the same per-page rule as
+  a scrape with one ledger entry per page, and skips/refusals are metered like
+  scrape refusals; hard bounds (`max_pages`, `max_depth`, `max_urls`, deadline,
+  total bytes) are enforced and a request above the key's ceiling is rejected
+  with **`400`** in the same error style as `POST /v1/scrape` — never
+  silently clamped. Cancellation stops the crawl between pages; cancelling a
+  terminal job returns **`409`**. Tenant isolation holds on read and cancel
+  (another tenant's job is a `404`).
+- **Webhooks**: a crawl that finishes delivers a crawl-shaped completion event
+  through the existing HMAC delivery — off unless the operator enabled it and
+  the host is allow-listed.
+- **Request/response models**: `CrawlRequest`/`CrawlResponse` and
+  `MapRequest`/`MapResponse` in `src/scrape_api/models.rs` (`deny_unknown_fields`);
+  `JobRecord` gains `kind` (default `"scrape"`). The OpenAPI document
+  (`docs/openapi.json`) is regenerated from the route table and byte-identical
+  (`tests/openapi_contract.rs` drift test).
+- **Config**: a `crawl` bounds block under `managed_api` (`max_pages_ceiling`,
+  `max_depth_ceiling`, `deadline_secs`, `max_total_bytes`, `map_max_urls`,
+  `max_links_per_page`), validated at startup, with defaults tied to the
+  `crawl::MAX_*_CEILING` constants.
+- **SDKs**: `crawl()` and `map()` added to the Python (`harvest-client`) and
+  TypeScript clients, with `idempotency_key` on `crawl()`; the generated type
+  modules (`models.py` / `types.ts`) cover the new request/response shapes and
+  `tools/gen_sdk_types.py --check` stays green.
+- **Docs**: `docs/api/27-managed-crawl-api.md`; `docs/api/26` links to it.
+- **Tests**: `src/scrape_api/crawl/tests.rs` (15 unit tests) covers the plan
+  builders plus the runner's own safety — a robots-denied URL is denied at
+  admission, and cancellation, monthly-quota refusal and the wall-clock
+  deadline each stop the runner with the right stop reason, driven through a
+  real `App` and origin; `tests/managed_crawl.rs` (17, real socket + real
+  origin + real store/ledger) covers the wire contract — robots denial is a
+  skip that is never fetched, an off-host discovered URL (the cloud-metadata
+  IP) is skipped and never fetched, a redirect hop to a denied host is
+  SSRF-refused and never fetched, one ledger entry per fetched page, a
+  monthly-quota stop, cancel→`409`, cross-tenant read/cancel isolation, and a
+  signed crawl-completion webhook — on top of the progress/bounds/
+  idempotency/map coverage;
+  `tests/tenancy_security.rs` (13) adds crawl/map scope and revocation
+  refusals and folds the new responses into the secret-leak sweep;
+  `tests/route_contract.rs` pins both routes;
+  `tests/openapi_contract.rs` keeps `docs/openapi.json` byte-identical.
+- fmt/clippy `-D warnings` clean.
+
+### Client SDKs, browser e2e test, and doc corrections
+- **Client SDKs** for the managed scrape API (`/v1/*`), both dependency-free and
+  sharing one behaviour surface:
+  - `sdk/python` (`harvest-client`, Python ≥ 3.9, standard library only) and
+    `sdk/typescript` (`harvest-client`, ESM, global `fetch`). Both expose
+    `scrape`, `submit_job`/`submitJob`, `list_jobs`/`listJobs`,
+    `get_job`/`getJob`, `cancel_job`/`cancelJob`, `usage` and `openapi`; both
+    send either `Authorization: Bearer` (default) or `X-API-Key`, pass
+    `idempotency_key`/`idempotencyKey` as both a header and a body field, retry
+    a `429` exactly once honouring `Retry-After`, and map the real status codes
+    and error codes to typed error classes. The api key is never logged, echoed
+    in an exception, or placed in a URL.
+  - Wire models in `sdk/python/harvest_client/models.py` and
+    `sdk/typescript/src/types.ts` are **generated** from `docs/openapi.json` by
+    `tools/gen_sdk_types.py` (stdlib only); `--check` fails if the committed
+    files drift from the contract.
+  - Test suites drive each client against a local HTTP fake returning the real
+    response shapes from `tests/managed_api.rs`.
+- **Browser e2e test**: `tests/browser_real.rs` (opt-in, `cfg` feature
+  `browser` + env `HARVEST_TEST_BROWSER`) serves a page whose DOM is built by
+  JavaScript, renders it through the real WebDriver-backed `BrowserApi`,
+  asserts the JS-built text is extracted and that the screenshot bytes start
+  with the PNG signature. It skips cleanly without the env gate.
+- **Compose override**: `ops/docker-compose.browser.yml` adds a hardened
+  chromedriver + Chromium service (non-root, read-only rootfs, `cap_drop:
+  ALL`, no published ports) and rebuilds the engine with the `browser`
+  feature, wiring `browser.webdriver_url` to the WebDriver endpoint. No secrets
+  are baked in.
+- **Docs**: new `docs/sdk.md` (install/use, auth header options, idempotency,
+  typed errors, retry behaviour, type regeneration) and `sdk/README.md`.
+  `docs/capability-matrix.md` now states the real, opt-in, WebDriver-backed
+  browser-rendering status (including that the real-Chromium test was not run
+  here) and adds the SDK rows; `README.md` drops the "Parquet out of scope"
+  claim and the stale "no JavaScript rendering" limitation, now pointing at
+  the capability matrix; `docs/release-status.md` no longer hard-codes test
+  counts that can go stale — it points at `cargo test` / `npm test` as the
+  source. `docs/codebase-map.md` drops the stale `build.rs`/`version.rs`
+  packaging claims (there is no `build.rs`; the binary version is the Cargo
+  `version` field) and its test-file count is updated for the new
+  `tests/browser_real.rs`.
+- `Cargo.toml` `[package].include`: removed the `/build.rs` entry (no such file
+  exists in the tree) and added `/sdk` so the client packages ship in the crate
+  payload.
+- `Makefile`: new `sdk-check` (type-drift gate) and `sdk-test` (both SDK suites)
+  targets; CI runs both.
+- `tests/repo_integrity.rs`: the package-include assertion now expects `/sdk`
+  and no longer expects the removed `/build.rs` entry.
 
 ### Authenticated control plane (0.10.0 tree)
 - **New library modules** (each with inline unit suites, wired into `src/lib.rs`):
@@ -336,6 +449,49 @@ v0.7 (pre-v0.7 development predates this repository).
 - `vite preview` now proxies /api (parity with dev); `npm run smoke`:
   12-check real-dist e2e against a live harvest serve
 - tests 63 → 89 (api/resilience/shortcuts + connect/demo/copy UX)
+
+### Verification harness
+- **New CI workflows** (all top-level `permissions: contents: read`; the only
+  `contents: write` job is in `release.yml`):
+  - `.github/workflows/portability.yml` — cross-platform build + test matrix
+    (`windows-latest`, `macos-latest`, `fail-fast: false`) on a weekly schedule
+    and manual dispatch, kept separate from the main pipeline so a platform
+    failure cannot turn `ci.yml` red.
+  - `.github/workflows/release.yml` — on `v*` tags, builds release binaries for
+    Linux x86_64, Windows x86_64, and macOS arm64 + x86_64, packages each with
+    `LICENSE`/`README.md`/`config.example.json`, generates `SHA256SUMS`, and
+    uploads to the GitHub Release.
+  - `.github/workflows/ci.yml` — adds three jobs only (existing jobs
+    unchanged): `docker` (hadolint Dockerfile lint + image build + smoke),
+    `k8s` (manifest validation via `kubeconform`), and `tls-services` (TLS-gated
+    hardening tests against TLS-only Redis + Postgres).
+- **New scripts and config**:
+  - `tools/ci/tls_services.sh` — `up`/`down` for throwaway TLS-only Redis +
+    Postgres; generates a throwaway CA + server certificate at run time with
+    `openssl` in a temp dir (never committed) and prints the exact env vars the
+    gated TLS tests need on stdout in GitHub Actions `$GITHUB_ENV` format.
+    stdout carries **only** `NAME="value"` lines; all explanatory output goes
+    to stderr so the `$GITHUB_ENV` contract holds.
+  - `tools/verify_local.sh` — one-command local verification that runs every
+    gate (including a `hadolint` Dockerfile-lint step when available) and
+    writes raw, unfiltered evidence to `evidence/verification-<UTC
+    date>/`; exits non-zero if any step failed.
+  - `.hadolint.yaml` — hadolint config suppressing DL3008 (apt version
+    pinning; the base image tag is the reproducibility anchor) and DL3066
+    (false positive for `useradd -r -u 10001`).
+  - `ops/docker-compose.verify.yml` — throwaway plain Redis + Postgres for
+    `verify_local.sh` on the same ports/credentials CI uses.
+- **Makefile** — adds `verify-local`, `tls-services-up`, `tls-services-down`
+  targets; all existing targets unchanged.
+- **Docs** — new `docs/verification.md`; `README.md` gains CI status badges and
+  a link; `docs/release-status.md` links to the verification harness.
+- **`.gitignore`** — ignores the generated `evidence/` directory.
+- **Fixed** — `tools/ci/tls_services.sh` emits the gated Postgres DSN with
+  `sslmode=require` instead of `verify-full`. tokio-postgres 0.7.x's DSN
+  parser accepts only `disable|prefer|require` and rejects `verify-full`
+  as an invalid value (the gated test failed with `invalid DSN`); the rustls
+  backend still verifies the cert chain against `SSL_CERT_FILE` and the
+  hostname regardless of mode, so `require` is equivalent and correct.
 
 ## [0.10.0] - 2026-09-20
 

@@ -44,6 +44,138 @@
         ],
         "type": "object"
       },
+      "CrawlRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "allow_subdomains": {
+            "default": false,
+            "description": "When true, the frontier may leave the start host (including its subdomains). Off by default.",
+            "type": "boolean"
+          },
+          "exclude": {
+            "description": "Substring exclude filter, evaluated before include.",
+            "items": {
+              "maxLength": 512,
+              "type": "string"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "format": {
+            "default": "html",
+            "description": "Output format applied to each fetched page's body. `screenshot` is not supported by crawl.",
+            "enum": [
+              "html",
+              "text",
+              "markdown",
+              "json"
+            ],
+            "type": "string"
+          },
+          "idempotency_key": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "include": {
+            "description": "Substring include filter; a URL is kept only if it contains one of these entries (empty = no filter).",
+            "items": {
+              "maxLength": 512,
+              "type": "string"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "max_depth": {
+            "description": "Maximum link depth below the start URL. Omitted means the operator's ceiling.",
+            "maximum": 10,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "max_pages": {
+            "description": "Maximum pages to fetch. Omitted means the operator's ceiling.",
+            "maximum": 1000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "render": {
+            "default": "none",
+            "enum": [
+              "none",
+              "browser"
+            ],
+            "type": "string"
+          },
+          "url": {
+            "description": "Absolute http(s) start URL. SSRF-checked before anything else; every discovered URL and redirect hop is re-checked by the engine.",
+            "format": "uri",
+            "maxLength": 2048,
+            "type": "string"
+          },
+          "webhook_url": {
+            "description": "Public https callback fired once the crawl reaches a terminal state. HMAC-SHA256 signed and retried.",
+            "format": "uri",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "type": "object"
+      },
+      "CrawlResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "chain": {
+            "additionalProperties": false,
+            "properties": {
+              "hash": {
+                "type": "string"
+              },
+              "seq": {
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "seq",
+              "hash"
+            ],
+            "type": "object"
+          },
+          "estimated_units": {
+            "description": "Lower-bound metered-unit estimate for the crawl.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "idempotency_replayed": {
+            "type": "boolean"
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "schema": {
+            "enum": [
+              1
+            ],
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "queued"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "schema",
+          "job_id",
+          "status",
+          "estimated_units",
+          "idempotency_replayed",
+          "chain"
+        ],
+        "type": "object"
+      },
       "Error": {
         "additionalProperties": false,
         "properties": {
@@ -399,6 +531,136 @@
         ],
         "type": "object"
       },
+      "MapRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "allow_subdomains": {
+            "default": false,
+            "type": "boolean"
+          },
+          "exclude": {
+            "items": {
+              "maxLength": 512,
+              "type": "string"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "idempotency_key": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "include": {
+            "items": {
+              "maxLength": 512,
+              "type": "string"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "max_depth": {
+            "maximum": 10,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "max_urls": {
+            "description": "Maximum URLs to discover. Omitted means the operator's ceiling.",
+            "maximum": 1000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "url": {
+            "description": "Absolute http(s) start URL. SSRF-checked before anything else.",
+            "format": "uri",
+            "maxLength": 2048,
+            "type": "string"
+          },
+          "webhook_url": {
+            "description": "Public https callback fired once the map completes. HMAC-SHA256 signed and retried.",
+            "format": "uri",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "type": "object"
+      },
+      "MapResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "bytes": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "chain": {
+            "additionalProperties": false,
+            "properties": {
+              "hash": {
+                "type": "string"
+              },
+              "seq": {
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "seq",
+              "hash"
+            ],
+            "type": "object"
+          },
+          "cost": {
+            "type": "string"
+          },
+          "pages_fetched": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "pages_skipped": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "schema": {
+            "enum": [
+              1
+            ],
+            "type": "integer"
+          },
+          "url": {
+            "format": "uri",
+            "type": "string"
+          },
+          "urls": {
+            "description": "Every URL discovered, deduplicated, in discovery order.",
+            "items": {
+              "format": "uri",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "usage_units": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "schema",
+          "request_id",
+          "url",
+          "urls",
+          "pages_fetched",
+          "pages_skipped",
+          "bytes",
+          "usage_units",
+          "cost",
+          "chain"
+        ],
+        "type": "object"
+      },
       "ScrapeRequest": {
         "additionalProperties": false,
         "properties": {
@@ -703,6 +965,490 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/v1/crawl": {
+      "post": {
+        "description": "Accepts a start URL and bounds, then runs a frontier-driven crawl as a managed job. Every page is fetched through the same SSRF/robots/politeness compliance path as a single scrape, and metered per page. Progress and the finished result are read back through GET /v1/jobs/{job_id}.",
+        "operationId": "crawl",
+        "parameters": [
+          {
+            "description": "Within the retention window, a repeat of this key returns the stored response instead of re-running (and re-charging) the request.",
+            "in": "header",
+            "name": "idempotency-key",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "allow_subdomains": {
+                    "default": false,
+                    "description": "When true, the frontier may leave the start host (including its subdomains). Off by default.",
+                    "type": "boolean"
+                  },
+                  "exclude": {
+                    "description": "Substring exclude filter, evaluated before include.",
+                    "items": {
+                      "maxLength": 512,
+                      "type": "string"
+                    },
+                    "maxItems": 64,
+                    "type": "array"
+                  },
+                  "format": {
+                    "default": "html",
+                    "description": "Output format applied to each fetched page's body. `screenshot` is not supported by crawl.",
+                    "enum": [
+                      "html",
+                      "text",
+                      "markdown",
+                      "json"
+                    ],
+                    "type": "string"
+                  },
+                  "idempotency_key": {
+                    "maxLength": 128,
+                    "type": "string"
+                  },
+                  "include": {
+                    "description": "Substring include filter; a URL is kept only if it contains one of these entries (empty = no filter).",
+                    "items": {
+                      "maxLength": 512,
+                      "type": "string"
+                    },
+                    "maxItems": 64,
+                    "type": "array"
+                  },
+                  "max_depth": {
+                    "description": "Maximum link depth below the start URL. Omitted means the operator's ceiling.",
+                    "maximum": 10,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "max_pages": {
+                    "description": "Maximum pages to fetch. Omitted means the operator's ceiling.",
+                    "maximum": 1000,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "render": {
+                    "default": "none",
+                    "enum": [
+                      "none",
+                      "browser"
+                    ],
+                    "type": "string"
+                  },
+                  "url": {
+                    "description": "Absolute http(s) start URL. SSRF-checked before anything else; every discovered URL and redirect hop is re-checked by the engine.",
+                    "format": "uri",
+                    "maxLength": 2048,
+                    "type": "string"
+                  },
+                  "webhook_url": {
+                    "description": "Public https callback fired once the crawl reaches a terminal state. HMAC-SHA256 signed and retried.",
+                    "format": "uri",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "url"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "chain": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "hash": {
+                          "type": "string"
+                        },
+                        "seq": {
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "seq",
+                        "hash"
+                      ],
+                      "type": "object"
+                    },
+                    "estimated_units": {
+                      "description": "Lower-bound metered-unit estimate for the crawl.",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "idempotency_replayed": {
+                      "type": "boolean"
+                    },
+                    "job_id": {
+                      "type": "string"
+                    },
+                    "schema": {
+                      "enum": [
+                        1
+                      ],
+                      "type": "integer"
+                    },
+                    "status": {
+                      "enum": [
+                        "queued"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "schema",
+                    "job_id",
+                    "status",
+                    "estimated_units",
+                    "idempotency_replayed",
+                    "chain"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The crawl job was queued."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "error": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "retry_after_ms": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "type": "object"
+                    },
+                    "schema": {
+                      "description": "Response schema version.",
+                      "enum": [
+                        1
+                      ],
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "schema",
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "the request was rejected (invalid bounds, filters or start URL)"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "error": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "retry_after_ms": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "type": "object"
+                    },
+                    "schema": {
+                      "description": "Response schema version.",
+                      "enum": [
+                        1
+                      ],
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "schema",
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "missing or invalid api key"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "error": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "retry_after_ms": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "type": "object"
+                    },
+                    "schema": {
+                      "description": "Response schema version.",
+                      "enum": [
+                        1
+                      ],
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "schema",
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "the api key does not have the required scope, or the start domain is not allowed"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "error": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "retry_after_ms": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "type": "object"
+                    },
+                    "schema": {
+                      "description": "Response schema version.",
+                      "enum": [
+                        1
+                      ],
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "schema",
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "the key exists but is suspended, expired or revoked"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "error": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "retry_after_ms": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "type": "object"
+                    },
+                    "schema": {
+                      "description": "Response schema version.",
+                      "enum": [
+                        1
+                      ],
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "schema",
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "a limit was exhausted"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "error": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "retry_after_ms": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "type": "object"
+                    },
+                    "schema": {
+                      "description": "Response schema version.",
+                      "enum": [
+                        1
+                      ],
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "schema",
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "an internal error"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "Start a bounded crawl job."
+      }
+    },
     "/v1/jobs": {
       "get": {
         "operationId": "listJobs",
@@ -2727,6 +3473,488 @@
         "summary": "Cancel a queued or running job."
       }
     },
+    "/v1/map": {
+      "post": {
+        "description": "Fetches the start URL through the same compliance path as a scrape, then returns the discovered frontier (links, sitemap entries) without page bodies. It is a one-shot discovery, never a crawl: the frontier is returned, not followed.",
+        "operationId": "map",
+        "parameters": [
+          {
+            "description": "Within the retention window, a repeat of this key returns the stored response instead of re-running (and re-charging) the request.",
+            "in": "header",
+            "name": "idempotency-key",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "allow_subdomains": {
+                    "default": false,
+                    "type": "boolean"
+                  },
+                  "exclude": {
+                    "items": {
+                      "maxLength": 512,
+                      "type": "string"
+                    },
+                    "maxItems": 64,
+                    "type": "array"
+                  },
+                  "idempotency_key": {
+                    "maxLength": 128,
+                    "type": "string"
+                  },
+                  "include": {
+                    "items": {
+                      "maxLength": 512,
+                      "type": "string"
+                    },
+                    "maxItems": 64,
+                    "type": "array"
+                  },
+                  "max_depth": {
+                    "maximum": 10,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "max_urls": {
+                    "description": "Maximum URLs to discover. Omitted means the operator's ceiling.",
+                    "maximum": 1000,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "url": {
+                    "description": "Absolute http(s) start URL. SSRF-checked before anything else.",
+                    "format": "uri",
+                    "maxLength": 2048,
+                    "type": "string"
+                  },
+                  "webhook_url": {
+                    "description": "Public https callback fired once the map completes. HMAC-SHA256 signed and retried.",
+                    "format": "uri",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "url"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "bytes": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "chain": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "hash": {
+                          "type": "string"
+                        },
+                        "seq": {
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "seq",
+                        "hash"
+                      ],
+                      "type": "object"
+                    },
+                    "cost": {
+                      "type": "string"
+                    },
+                    "pages_fetched": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "pages_skipped": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "schema": {
+                      "enum": [
+                        1
+                      ],
+                      "type": "integer"
+                    },
+                    "url": {
+                      "format": "uri",
+                      "type": "string"
+                    },
+                    "urls": {
+                      "description": "Every URL discovered, deduplicated, in discovery order.",
+                      "items": {
+                        "format": "uri",
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "usage_units": {
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "schema",
+                    "request_id",
+                    "url",
+                    "urls",
+                    "pages_fetched",
+                    "pages_skipped",
+                    "bytes",
+                    "usage_units",
+                    "cost",
+                    "chain"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The discovery completed."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "error": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "retry_after_ms": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "type": "object"
+                    },
+                    "schema": {
+                      "description": "Response schema version.",
+                      "enum": [
+                        1
+                      ],
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "schema",
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "the request was rejected (invalid bounds, filters or start URL)"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "error": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "retry_after_ms": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "type": "object"
+                    },
+                    "schema": {
+                      "description": "Response schema version.",
+                      "enum": [
+                        1
+                      ],
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "schema",
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "missing or invalid api key"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "error": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "retry_after_ms": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "type": "object"
+                    },
+                    "schema": {
+                      "description": "Response schema version.",
+                      "enum": [
+                        1
+                      ],
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "schema",
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "the api key does not have the required scope, or the start domain is not allowed"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "error": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "retry_after_ms": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "type": "object"
+                    },
+                    "schema": {
+                      "description": "Response schema version.",
+                      "enum": [
+                        1
+                      ],
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "schema",
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "the key exists but is suspended, expired or revoked"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "error": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "retry_after_ms": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "type": "object"
+                    },
+                    "schema": {
+                      "description": "Response schema version.",
+                      "enum": [
+                        1
+                      ],
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "schema",
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "a limit was exhausted"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "error": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "retry_after_ms": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "type": "object"
+                    },
+                    "schema": {
+                      "description": "Response schema version.",
+                      "enum": [
+                        1
+                      ],
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "schema",
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "an internal error"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "Discover URLs from a start URL, synchronously."
+      }
+    },
     "/v1/openapi.json": {
       "get": {
         "description": "Generated from the route table, so the served contract and the checked-in copy cannot drift.",
@@ -3712,6 +4940,14 @@
     }
   ],
   "x-harvest-config": {
+    "crawl": {
+      "deadline_secs": 600,
+      "map_max_urls": 1000,
+      "max_depth_ceiling": 10,
+      "max_links_per_page": 200,
+      "max_pages_ceiling": 1000,
+      "max_total_bytes": 67108864
+    },
     "jobs": {
       "enabled": true,
       "jobs_max_list": 200,

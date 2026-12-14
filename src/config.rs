@@ -63,6 +63,62 @@ pub const V1_IDEMPOTENCY_KEYS: u32 = 1_000;
 /// Webhooks listed in one dead-letter read.
 pub const V1_WEBHOOK_LIST_MAX: usize = 500;
 
+/// Default ceiling on how many pages one tenant crawl may fetch. Bounded by
+/// the engine's own `MAX_PAGES_CEILING`; a request above this is rejected, not
+/// clamped.
+pub const V1_CRAWL_MAX_PAGES_CEILING: usize = 1_000;
+/// Default ceiling on crawl link depth. Bounded by the engine's own
+/// `MAX_DEPTH_CEILING`.
+pub const V1_CRAWL_MAX_DEPTH_CEILING: u32 = 10;
+/// Default wall-clock deadline for one crawl, in seconds.
+pub const V1_CRAWL_DEADLINE_SECS: u64 = 600;
+/// Default ceiling on total response bytes one crawl may fetch.
+pub const V1_CRAWL_MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
+/// Default ceiling on URLs one synchronous map may discover.
+pub const V1_CRAWL_MAP_MAX_URLS: usize = 1_000;
+/// Default ceiling on discovered candidates taken from any single page.
+pub const V1_CRAWL_MAX_LINKS_PER_PAGE: usize = 200;
+/// Longest single `include`/`exclude` filter entry, in bytes.
+pub const V1_CRAWL_FILTER_MAX_LEN: usize = 512;
+/// Longest crawl filter list (include + exclude combined).
+pub const V1_CRAWL_FILTER_MAX_ENTRIES: usize = 64;
+
+/// Bounds for the tenant-facing crawl and map endpoints.
+///
+/// These are ceilings: a request that asks for more than the key's effective
+/// ceiling is rejected with `400`, never silently clamped. The actual ceilings
+/// enforced are the minimum of the operator's config and the engine's own hard
+/// ceilings (`crawl::MAX_*`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CrawlBoundsCfg {
+    /// Ceiling on pages one crawl may fetch.
+    pub max_pages_ceiling: usize,
+    /// Ceiling on link depth one crawl may follow.
+    pub max_depth_ceiling: u32,
+    /// Wall-clock deadline for one crawl, in seconds.
+    pub deadline_secs: u64,
+    /// Ceiling on total response bytes one crawl may fetch.
+    pub max_total_bytes: u64,
+    /// Ceiling on URLs one synchronous map may discover.
+    pub map_max_urls: usize,
+    /// Ceiling on discovered candidates taken from any single page.
+    pub max_links_per_page: usize,
+}
+
+impl Default for CrawlBoundsCfg {
+    fn default() -> Self {
+        Self {
+            max_pages_ceiling: V1_CRAWL_MAX_PAGES_CEILING,
+            max_depth_ceiling: V1_CRAWL_MAX_DEPTH_CEILING,
+            deadline_secs: V1_CRAWL_DEADLINE_SECS,
+            max_total_bytes: V1_CRAWL_MAX_TOTAL_BYTES,
+            map_max_urls: V1_CRAWL_MAP_MAX_URLS,
+            max_links_per_page: V1_CRAWL_MAX_LINKS_PER_PAGE,
+        }
+    }
+}
+
 /// Pricing table for usage units. Pure data: the calculation lives in
 /// `crate::scrape_api::pricing` so it can be unit tested without config.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -206,6 +262,9 @@ pub struct ManagedApiCfg {
     pub pricing: PricingTable,
     pub jobs: JobQueueCfg,
     pub webhook: WebhookCfg,
+    /// Bounds for the tenant-facing crawl (`POST /v1/crawl`) and map
+    /// (`POST /v1/map`) endpoints.
+    pub crawl: CrawlBoundsCfg,
     /// Request body ceiling for `POST /v1/*`, in bytes.
     pub max_request_bytes: u64,
     /// Redirect hops followed before a request is refused.
@@ -252,6 +311,7 @@ impl Default for ManagedApiCfg {
             pricing: PricingTable::default(),
             jobs: JobQueueCfg::default(),
             webhook: WebhookCfg::default(),
+            crawl: CrawlBoundsCfg::default(),
             allow_private_targets: false,
             max_request_bytes: V1_BODY_LIMIT,
             max_redirects: V1_MAX_REDIRECTS,
@@ -311,6 +371,43 @@ impl ManagedApiCfg {
             bail!(
                 "managed_api.webhook retry bounds must satisfy 0 < retry_base_ms <= retry_cap_ms"
             );
+        }
+        let c = &self.crawl;
+        if c.max_pages_ceiling == 0 || c.max_pages_ceiling > crate::crawl::MAX_PAGES_CEILING {
+            bail!(
+                "managed_api.crawl.max_pages_ceiling must be in 1..={} (got {})",
+                crate::crawl::MAX_PAGES_CEILING,
+                c.max_pages_ceiling
+            );
+        }
+        if c.max_depth_ceiling == 0 || c.max_depth_ceiling > crate::crawl::MAX_DEPTH_CEILING {
+            bail!(
+                "managed_api.crawl.max_depth_ceiling must be in 1..={} (got {})",
+                crate::crawl::MAX_DEPTH_CEILING,
+                c.max_depth_ceiling
+            );
+        }
+        if c.max_links_per_page == 0
+            || c.max_links_per_page > crate::crawl::MAX_LINKS_PER_PAGE_CEILING
+        {
+            bail!(
+                "managed_api.crawl.max_links_per_page must be in 1..={} (got {})",
+                crate::crawl::MAX_LINKS_PER_PAGE_CEILING,
+                c.max_links_per_page
+            );
+        }
+        if c.deadline_secs == 0 || c.deadline_secs > 24 * 86_400 {
+            bail!(
+                "managed_api.crawl.deadline_secs must be in 1..={} (got {})",
+                24 * 86_400,
+                c.deadline_secs
+            );
+        }
+        if c.max_total_bytes == 0 {
+            bail!("managed_api.crawl.max_total_bytes must be positive");
+        }
+        if c.map_max_urls == 0 {
+            bail!("managed_api.crawl.map_max_urls must be positive");
         }
         if let Some(dir) = &self.data_dir {
             if dir.as_os_str().is_empty()

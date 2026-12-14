@@ -15,7 +15,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::ManagedApiCfg;
 use crate::fsutil;
-use crate::scrape_api::models::{ArtifactRef, ErrorBody, JobSchedule, JobState, ScrapeRequest};
+use crate::scrape_api::models::{
+    ArtifactRef, ErrorBody, JobKind, JobSchedule, JobState, ScrapeRequest,
+};
 
 /// One scheduled job.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -35,6 +37,10 @@ pub struct JobRecord {
     pub started_at_ms: Option<u64>,
     #[serde(default)]
     pub finished_at_ms: Option<u64>,
+    /// What kind of job this is: a single-URL scrape or a bounded crawl.
+    /// Defaults to `scrape` so pre-existing snapshots load unchanged.
+    #[serde(default)]
+    pub kind: JobKind,
     /// The finished scrape, as JSON, once the job has run.
     #[serde(default)]
     pub response: Option<crate::scrape_api::models::ScrapeResponse>,
@@ -52,6 +58,20 @@ pub struct JobRecord {
     pub cancelled: bool,
     #[serde(default)]
     pub idempotency_key: Option<String>,
+    // ---- crawl progress (populated only when `kind` is `crawl`) ---------
+    /// Pages fetched so far in a crawl.
+    #[serde(default)]
+    pub pages_fetched: u64,
+    /// Pages skipped by policy so far in a crawl.
+    #[serde(default)]
+    pub pages_skipped: u64,
+    /// Total response bytes fetched so far in a crawl.
+    #[serde(default)]
+    pub bytes: u64,
+    /// Why the crawl stopped: `completed`, `cancelled`, `deadline`,
+    /// `page_budget`, `byte_budget`, or `error`.
+    #[serde(default)]
+    pub stop_reason: Option<String>,
 }
 
 impl JobRecord {

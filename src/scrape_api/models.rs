@@ -165,6 +165,34 @@ pub struct JobSchedule {
     pub repeat: u32,
 }
 
+/// What kind of job a registry record holds. Crawl jobs drive a bounded
+/// multi-page crawl; every other job is a single-URL scrape. The vocabulary
+/// is closed: a crawl is not a new engine, it is the same job registry with a
+/// different runner attached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobKind {
+    /// A single-URL scrape (the default; pre-existing records load as this).
+    Scrape,
+    /// A bounded multi-page crawl.
+    Crawl,
+}
+
+impl JobKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Scrape => "scrape",
+            Self::Crawl => "crawl",
+        }
+    }
+}
+
+impl Default for JobKind {
+    fn default() -> Self {
+        Self::Scrape
+    }
+}
+
 /// Job lifecycle state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -260,6 +288,8 @@ pub struct JobResponse {
     pub status: String,
     pub url: String,
     pub request_id: String,
+    /// `scrape` or `crawl`; what kind of job this record holds.
+    pub kind: String,
     /// Populated once the job reaches a terminal state.
     #[serde(default)]
     pub scrape: Option<ScrapeResponse>,
@@ -274,6 +304,130 @@ pub struct JobResponse {
     pub finished_at_ms: Option<u64>,
     pub attempts: u8,
     pub cancelled: bool,
+    /// Crawl progress, populated only when `kind` is `crawl`. Absent-safe for
+    /// scrape jobs, which leave the zero value.
+    #[serde(default)]
+    pub pages_fetched: u64,
+    #[serde(default)]
+    pub pages_skipped: u64,
+    #[serde(default)]
+    pub bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<String>,
+    pub chain: ChainHead,
+}
+
+/// The canonical response for `POST /v1/crawl`.
+///
+/// A crawl is accepted asynchronously: the caller gets a job id and reads the
+/// finished result back through `GET /v1/jobs/:id`. The response here is the
+/// receipt, not the crawl output.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CrawlResponse {
+    pub schema: u32,
+    pub job_id: String,
+    pub status: String,
+    pub estimated_units: u32,
+    pub idempotency_replayed: bool,
+    pub chain: ChainHead,
+}
+
+/// A request to start a bounded crawl from one start URL.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CrawlRequest {
+    /// Absolute `http(s)` start URL. SSRF-checked before anything else; every
+    /// discovered URL and redirect hop is checked again by the engine.
+    pub url: String,
+    /// Maximum pages to fetch. Omitted means the operator's default.
+    #[serde(default)]
+    pub max_pages: Option<usize>,
+    /// Maximum link depth below the start URL. Omitted means the operator's
+    /// default.
+    #[serde(default)]
+    pub max_depth: Option<u32>,
+    /// Substring include filter; a discovered URL is kept only if it contains
+    /// one of these entries (empty = no filter).
+    #[serde(default)]
+    pub include: Vec<String>,
+    /// Substring exclude filter, evaluated before `include`.
+    #[serde(default)]
+    pub exclude: Vec<String>,
+    /// When true, links to subdomains of the start URL's host are followed.
+    /// Off by default: only the exact start host is crawled unless the key's
+    /// `allowed_domains` already permits another host.
+    #[serde(default)]
+    pub allow_subdomains: bool,
+    /// Output format applied to each fetched page's body (the crawl returns
+    /// page bodies, not just URLs).
+    #[serde(default)]
+    pub format: OutputFormat,
+    /// Renderer for each page.
+    #[serde(default)]
+    pub render: Render,
+    /// Signed callback fired once the crawl reaches a terminal state.
+    #[serde(default)]
+    pub webhook_url: Option<String>,
+    /// Client-generated replay key.
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+}
+
+/// The synchronous, bounded URL-discovery request for `POST /v1/map`.
+///
+/// A map discovers URLs (links, sitemap entries, robots-declared sitemaps)
+/// without returning page bodies. It is the crawl's discovery half run
+/// synchronously and to completion in one request.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MapRequest {
+    /// Absolute `http(s)` start URL. SSRF-checked before anything else.
+    pub url: String,
+    /// Maximum URLs to discover. Omitted means the operator's default.
+    #[serde(default)]
+    pub max_urls: Option<usize>,
+    /// Maximum link depth below the start URL. Omitted means the operator's
+    /// default.
+    #[serde(default)]
+    pub max_depth: Option<u32>,
+    /// Substring include filter (empty = no filter).
+    #[serde(default)]
+    pub include: Vec<String>,
+    /// Substring exclude filter, evaluated before `include`.
+    #[serde(default)]
+    pub exclude: Vec<String>,
+    /// When true, links to subdomains of the start URL's host are followed.
+    #[serde(default)]
+    pub allow_subdomains: bool,
+    /// Signed callback fired once the map completes.
+    #[serde(default)]
+    pub webhook_url: Option<String>,
+    /// Client-generated replay key.
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+}
+
+/// The canonical success envelope for `POST /v1/map`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MapResponse {
+    pub schema: u32,
+    pub request_id: String,
+    /// The start URL the map ran against.
+    pub url: String,
+    /// Every URL discovered, deduplicated, in discovery order.
+    pub urls: Vec<String>,
+    /// Pages fetched while discovering (the start URL plus any sitemap or
+    /// robots.txt fetch).
+    pub pages_fetched: u64,
+    /// Discovered URLs that were skipped by policy (off-host, excluded,
+    /// depth, budget, robots).
+    pub pages_skipped: u64,
+    /// Total response bytes fetched during discovery.
+    pub bytes: u64,
+    pub usage_units: u32,
+    pub cost: String,
     pub chain: ChainHead,
 }
 

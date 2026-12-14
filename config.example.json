@@ -177,17 +177,25 @@
       "currency": "USD",
       "rate": 1e-05
     },
-    "jobs": {
-      "max_jobs": 5000,
-      "ttl_secs": 604800,
-      "enabled": true,
-      "workers": 2,
-      "max_browser_ms": 30000,
-      "max_records": 5000,
-      "max_interval_minutes": 1440,
-      "jobs_max_list": 200
-    },
-    "webhook": {
+  "jobs": {
+    "max_jobs": 5000,
+    "ttl_secs": 604800,
+    "enabled": true,
+    "workers": 2,
+    "max_browser_ms": 30000,
+    "max_records": 5000,
+    "max_interval_minutes": 1440,
+    "jobs_max_list": 200
+  },
+  "crawl": {
+    "max_pages_ceiling": 1000,
+    "max_depth_ceiling": 10,
+    "deadline_secs": 600,
+    "max_total_bytes": 67108864,
+    "map_max_urls": 1000,
+    "max_links_per_page": 200
+  },
+  "webhook": {
       "max_attempts": 5,
       "timeout_ms": 10000,
       "retry_base_ms": 1000,

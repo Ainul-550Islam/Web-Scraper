@@ -134,9 +134,9 @@ fn package_include_is_explicit() {
         "/docs",
         "/demo",
         "/tools",
+        "/sdk",
         "/web/src",
         "/web/e2e",
-        "/build.rs",
         "/README.md",
         "/LICENSE",
     ] {

@@ -22,16 +22,23 @@ marketing numbers: everything here points at a command you can run.
 
 ## Verification status
 
+The engine and console suites report their own counts; run the commands and
+read the output. No test count is reproduced here, because a hard-coded
+number is stale the moment a test is added or removed.
+
 | claim | how you confirm |
 |---|---|
-| engine tests | `cargo test --all-targets --all-features` — suite counts and live-service opt-in details in [testing.md](testing.md) |
+| engine tests | `cargo test --all-targets --all-features` — the suite prints its own pass/skip counts; live-service opt-in details in [testing.md](testing.md) |
 | console unit/contract | `cd web && npm test` (jsdom, fixture-backed) |
 | console static gates | `npm run typecheck && npm run lint` |
 | built app + live API | `npm run build && npm run smoke` |
-| full buyer flow | `npm run e2e:buyer` → `BUYER E2E: 18 passed, 0 failed` |
-| docs integrity | `make links` → 302 relative links checked, 0 broken (tool: `tools/check_links.py`) |
+| full buyer flow | `npm run e2e:buyer` |
+| SDK types are current | `make sdk-check` (`python3 tools/gen_sdk_types.py --check`) |
+| SDK suites | `cd sdk/python && python3 -m pytest` and `cd sdk/typescript && npm test` |
+| docs integrity | `make links` (`tools/check_links.py .`) — exits non-zero on the first broken link |
 | package contents | `cargo package --locked --allow-dirty --list` (include list is explicit in Cargo.toml) |
 | Docker/Compose deployment | engine and console images build; all four Compose services start healthy; API auth, Prometheus scrape, Grafana datasource/dashboard verified locally |
+| CI + local verification harness | what each CI job proves (and does not), plus `make verify-local` writing raw evidence — see [verification.md](verification.md) |
 
 ## Known limits (not gaps in docs — deliberate scope)
 
